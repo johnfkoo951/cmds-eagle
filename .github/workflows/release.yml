@@ -19,19 +19,25 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
 
       - name: Install dependencies
-        run: npm install --legacy-peer-deps
+        run: npm ci --legacy-peer-deps
 
-      - name: Build plugin
-        run: npm run build
+      - name: Validate plugin and bundle
+        run: |
+          npm run lint
+          npm run build
+          npm test
+          node check-release.mjs
+          git diff --exit-code -- main.js
 
       - name: Generate artifact attestations
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: |
             main.js
+            manifest.json
             styles.css
 
       - name: Create GitHub Release
@@ -42,4 +48,4 @@ jobs:
             manifest.json
             styles.css
           generate_release_notes: true
-          fail_on_missing: false
+          fail_on_missing: true

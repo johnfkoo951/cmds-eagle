@@ -2,7 +2,7 @@
 Connect a visual asset library to your notes without confusing the original, the preview, and the published copy.
 
 ## Status and prerequisites
-This guide covers source version **1.8.4**, checked on **2026-09-14**. Release 1.8.4 contains the three installable plugin files and CMDS Eagle is in the Obsidian Community Plugins registry. Registry listing is not a manual security review; its listing explicitly says it has not been manually reviewed by Obsidian staff.
+This guide covers **1.9.0**. Community listing does not imply manual review by Obsidian staff.
 - Obsidian **desktop 1.6.6+** on a machine that can run Eagle; no mobile plugin support.
 - [Eagle](https://eagle.cool) installed, licensed according to Eagle's own terms, running with a library open. The plugin is MIT-licensed; Eagle is separate software.
 - Local API normally at `http://localhost:41595`. No cloud account is needed for local search/import.
@@ -12,8 +12,8 @@ This guide covers source version **1.8.4**, checked on **2026-09-14**. Release 1
 ## Install
 1. Open Obsidian **Settings → Community plugins → Browse**.
 2. Search **CMDS Eagle**, install, and enable it. Review the community-plugin permissions notice first.
-3. Open **Settings → CMDS Eagle → Connection → Test Connection** with Eagle running.
-For manual installation, download `main.js`, `manifest.json`, and `styles.css` from [release 1.8.4](https://github.com/johnfkoo951/cmds-eagle/releases/tag/1.8.4). Put all three in `<vault>/.obsidian/plugins/cmds-eagle/`, reload Obsidian, and enable the plugin. Do not replace an existing `data.json` with somebody else's configuration.
+3. Open **Settings → CMDS Eagle → Connection → Test connection** with Eagle running.
+For manual installation, download `main.js`, `manifest.json`, and `styles.css` from [release 1.9.0](https://github.com/johnfkoo951/cmds-eagle/releases/tag/1.9.0). Put all three in `<vault>/.obsidian/plugins/cmds-eagle/`, reload Obsidian, and enable the plugin. Do not replace an existing `data.json` with somebody else's configuration.
 
 ## First success: one image in one note
 1. In Eagle, open a library containing a harmless sample image.
@@ -49,6 +49,10 @@ Search uses the library Eagle **currently has open**. Import destination setting
 - **Remove missing libraries on scan** is off by default. A library is marked missing only when absent from both Eagle's history and disk; an unavailable scan is not evidence of deletion.
 - Search has name/tag/notes/folder scope and file-type filters. **Items to pre-load for search** defaults to 5000; additional results can come from Eagle keyword search as you type.
 
+- **Show thumbnails in search** is on by default. Turn it off for slow drives. Choose **Docs**, **Videos** or **All** to find PDFs and videos. Embeds use a linked Eagle preview, or a deep link if no preview is available. This is not inline playback or general file import.
+- Dropping existing Eagle files links them without re-importing. Renamed files are resolved in their item folders at display time without rewriting notes. Verification distinguishes missing items from checks that could not complete, including offline libraries.
+- If an image line changes during batch cloud upload, automatic replacement may be cancelled. Copy the uploaded links from the recovery dialog before closing it.
+
 ## Command reference
 Command-palette entries are prefixed by CMDS Eagle. Editor actions need an active Markdown editor.
 
@@ -61,21 +65,21 @@ Command-palette entries are prefixed by CMDS Eagle. Editor actions need an activ
 | Embed Eagle image and upload to cloud | Choose an Eagle item, upload and insert it |
 | Convert all images in note to cloud URLs | Upload supported images in the active note and rewrite their links; inspect the resulting note |
 | Convert cross-platform image paths in current note | Remap registered roots; source writes depend on Conversion mode |
-| Move this note's local images into Eagle | Migrate referenced local images; **can rewrite other notes and trash originals** |
-| Move all local images in the vault into Eagle | Vault-wide migration; **destructive, not a first-use action** |
+| Copy this note's local images into Eagle | Select images from this note and relink their embeds across notes. Originals stay in the vault |
+| Copy all referenced local images in the vault into Eagle | Relink Markdown embeds throughout the vault. Back up first |
 | Verify Eagle references in current note | Report missing files/items; may temporarily switch libraries; does not rewrite the note |
 
 ## Settings reference
-The visible labels below come from the 1.8.4 settings implementation.
+The visible labels below come from the 1.9.0 settings implementation.
 
 | Section | Important controls |
 |---|---|
-| Connection | Eagle API Base URL; Connection Timeout (milliseconds); Test Connection |
+| Connection | Eagle API base URL; Connection timeout (milliseconds); Test connection |
 | Eagle libraries | Target library/folder; Default library when relevant; Switch back after import; Library switch timeout; Scan Eagle; missing-profile removal |
 | Image paste/drop behavior | Where to store images; What goes into the note; Thumbnail folder (default `attachments/eagle`); Hidden tag prefixes in card |
 | Thumbnail handling | Thumbnail wait timeout (default 10000 ms); Thumbnail size warning (default 2048 KB); Remove staged copy after import |
-| Search & embed | Include metadata card; Items to pre-load for search |
-| Cloud storage provider | Active Cloud Provider and that provider's credentials/URLs |
+| Search & embed | Include metadata card; Items to pre-load for search, Show thumbnails in search |
+| Cloud storage provider | Active cloud provider and that provider's credentials/URLs |
 | Cross-platform sync | Enable cross-platform path conversion; Conversion mode; Auto-convert paths on file open; Add current computer and library root |
 | Excalidraw integration | Embed images in Excalidraw via cloud; Also add pasted screenshots to Eagle |
 
@@ -100,8 +104,8 @@ Path conversion is a root mapping, **not Eagle-library synchronization**. On eac
 **Render only** is the default conversion mode: it changes displayed paths without editing the Markdown. **Modify note source** rewrites file URLs and skips unmounted targets. Prefer render-only when several computers sync the same notes. Phones cannot mount a desktop `file://` library through this plugin; use synced thumbnails or accessible cloud images for reading there.
 
 ## Migration: read before running
-Back up both the vault and Eagle library and pause competing edits first. The per-note migration chooses images from one note, but **rewrites references to those images across other Markdown notes too**. Successful imports/references are processed before the vault originals are trashed according to Obsidian's deletion preference. Select system trash in Obsidian if that is the intended destination.
-Generated thumbnails, temporary staging files, and unreferenced assets are excluded. Failure preserves the affected original, but earlier successful operations are **not automatically rolled back**. Inspect the reported touched files and failures. Restore from your backup deliberately, without overwriting newer edits. Migration is not performed by installing the plugin or reading this guide.
+Back up the vault and library. Review the size, note count and embed count before confirming. **Other notes may change; vault originals are kept.** Ordinary links and Canvas files are not relinked. Check them before manually cleaning up originals.
+Notes with stale embed positions are skipped. Earlier changes are not rolled back. Check the console for skipped files and inspect items already copied to Eagle before retrying.
 
 ## Privacy and limitations
 - Local search talks to Eagle's local API; explicit imports write to Eagle and selected vault locations. Cloud actions send image bytes and associated request data to the configured service.
@@ -114,7 +118,7 @@ Generated thumbnails, temporary staging files, and unreferenced assets are exclu
 
 | Symptom | Check next |
 |---|---|
-| Connection fails | Start Eagle, open a library, verify the local API URL and timeout, then Test Connection |
+| Connection fails | Start Eagle, open a library, verify the local API URL and timeout, then Test connection |
 | Known item missing | Confirm the open library; clear scope/type filters; search the exact name; check pre-load limit and API keyword results |
 | Only an Eagle link appears | Thumbnail/original could not be resolved; check file availability and thumbnail wait, not a guessed temp path |
 | Image still appears after deletion | Reload the Obsidian window and run Verify Eagle references; cached rendering can be stale |
@@ -130,7 +134,7 @@ When reporting a problem, include plugin/Obsidian/Eagle versions, OS, link mode,
 **Yohan Koo (CMDSPACE)**, https://cmdspace.work. MIT; see [LICENSE](https://github.com/johnfkoo951/cmds-eagle/blob/main/LICENSE).
 
 ## Source and verification reference
-Behavior was checked against `manifest.json`, `src/main.ts`, `src/settings.ts`, `src/types.ts`, `src/canonical.ts`, `src/api.ts`, and `src/cloud-providers.ts`. [Source repository](https://github.com/johnfkoo951/cmds-eagle). Existing screenshot below shows the storage-choice interaction, not every current 1.8.4 setting; reviewed for visible private content.
+Behavior was checked against `manifest.json`, `src/main.ts`, `src/settings.ts`, `src/types.ts`, `src/canonical.ts`, `src/api.ts`, and `src/cloud-providers.ts`. [Source repository](https://github.com/johnfkoo951/cmds-eagle). Existing screenshot below shows the storage-choice interaction, not every current 1.9.0 setting; reviewed for visible private content.
 ![Existing Eagle storage-choice screenshot](https://raw.githubusercontent.com/johnfkoo951/cmds-eagle/main/assets/CMDS-eagle3.png)
 
 ## Appendix: preserved release history

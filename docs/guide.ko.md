@@ -2,7 +2,7 @@
 시각 자료 라이브러리를 노트와 연결하되, 원본과 미리보기와 공개 사본을 구분해 사용합니다.
 
 ## 배포 상태와 준비물
-**2026-09-14**에 확인한 **1.8.4 소스** 기준입니다. 공개 릴리스 1.8.4에는 설치 파일 3종이 있으며 Obsidian Community Plugins 목록에도 등록되어 있습니다. 등록은 수동 보안 검토 완료를 뜻하지 않습니다. 목록에는 Obsidian 직원의 수동 검토를 받지 않았다는 고지가 있습니다.
+**1.9.0** 기준입니다. 커뮤니티 등록은 Obsidian 직원의 수동 검토 완료를 뜻하지 않습니다.
 - Eagle을 실행할 수 있는 컴퓨터와 **Obsidian 데스크톱 1.6.6 이상**. 모바일에서는 플러그인이 실행되지 않습니다.
 - [Eagle](https://eagle.cool) 설치, 해당 제품 이용 조건에 맞는 라이선스, 열린 라이브러리. 플러그인은 MIT 라이선스이고 Eagle은 별도 제품입니다.
 - 기본 로컬 API 주소는 `http://localhost:41595`. 로컬 검색과 가져오기에는 클라우드 계정이 필요 없습니다.
@@ -12,8 +12,8 @@
 ## 설치
 1. Obsidian **설정 → 커뮤니티 플러그인 → 탐색**을 엽니다.
 2. **CMDS Eagle**을 검색해 권한 안내를 확인한 뒤 설치하고 활성화합니다.
-3. Eagle을 실행한 상태에서 **설정 → CMDS Eagle → Connection → Test Connection**으로 연결을 확인합니다.
-수동 설치는 [1.8.4 릴리스](https://github.com/johnfkoo951/cmds-eagle/releases/tag/1.8.4)의 `main.js`, `manifest.json`, `styles.css`를 `<vault>/.obsidian/plugins/cmds-eagle/`에 함께 넣고 Obsidian을 다시 로드한 뒤 활성화합니다. 다른 컴퓨터의 `data.json`으로 기존 설정을 덮어쓰지 않습니다.
+3. Eagle을 실행한 상태에서 **설정 → CMDS Eagle → Connection → Test connection**으로 연결을 확인합니다.
+수동 설치는 [1.9.0 릴리스](https://github.com/johnfkoo951/cmds-eagle/releases/tag/1.9.0)의 `main.js`, `manifest.json`, `styles.css`를 `<vault>/.obsidian/plugins/cmds-eagle/`에 함께 넣고 Obsidian을 다시 로드한 뒤 활성화합니다. 다른 컴퓨터의 `data.json`으로 기존 설정을 덮어쓰지 않습니다.
 
 ## 첫 성공: 노트 하나에 이미지 하나
 1. Eagle에서 테스트 이미지가 있는 라이브러리를 엽니다.
@@ -49,6 +49,10 @@
 - **Remove missing libraries on scan**은 기본 꺼짐입니다. Eagle 이력과 디스크 양쪽에서 사라진 경우만 Missing으로 봅니다. 연결 실패 자체를 삭제 증거로 삼지 않습니다.
 - 검색 범위는 이름/태그/메모/폴더와 파일 형식으로 제한할 수 있습니다. **Items to pre-load for search**는 기본 5000이며 그 밖의 항목은 입력 중 Eagle 키워드 검색으로 보완합니다.
 
+- **Show thumbnails in search**는 기본 켜짐입니다. 느린 저장소에서는 끌 수 있습니다. PDF와 영상은 **Docs**, **Videos** 또는 **All**에서 찾습니다. Eagle 미리보기를 클릭하면 원본 항목이 열립니다. 미리보기가 없으면 딥링크를 삽입합니다. 동영상 플레이어나 임의 파일 가져오기 기능은 아닙니다.
+- Eagle에서 기존 항목을 드래그하면 다시 가져오지 않고 연결합니다. 원본 파일명이 바뀌면 같은 항목 폴더에서 새 파일을 찾아 화면만 고칩니다. 라이브러리가 연결되지 않았거나 Eagle이 꺼져 있으면 검증 결과를 미확인으로 표시할 수 있습니다.
+- 일괄 클라우드 업로드 중 이미지가 있는 줄을 수정하면 자동 치환이 취소될 수 있습니다. 이때 복구 창에서 링크를 복사한 뒤 닫습니다.
+
 ## 명령어 사전
 명령 팔레트에는 CMDS Eagle 접두어가 붙습니다. 편집기 동작에는 활성 Markdown 편집기가 필요합니다.
 
@@ -61,21 +65,21 @@
 | Embed Eagle image and upload to cloud | Eagle 항목 선택 후 업로드와 삽입 |
 | Convert all images in note to cloud URLs | 현재 노트의 지원 이미지를 업로드하고 링크 수정 |
 | Convert cross-platform image paths in current note | 등록한 루트 경로 매핑; 원문 수정 여부는 Conversion mode에 따름 |
-| Move this note's local images into Eagle | 선택 노트의 로컬 이미지 이전; **다른 노트 수정과 원본 휴지통 이동 가능** |
-| Move all local images in the vault into Eagle | 볼트 전체 이전; **파괴적 작업이며 첫 실습용 아님** |
+| Copy this note's local images into Eagle | 현재 노트에서 이미지를 고르고 다른 노트의 임베드도 교체. 원본 유지 |
+| Copy all referenced local images in the vault into Eagle | 볼트의 Markdown 이미지 임베드를 일괄 교체. 실행 전 백업 |
 | Verify Eagle references in current note | 파일/항목 누락 보고; 일시적 라이브러리 전환 가능; 노트 원문은 수정하지 않음 |
 
 ## 설정 사전
-다음은 1.8.4 설정 코드에서 확인한 실제 표시 이름입니다.
+다음은 1.9.0 설정 코드에서 확인한 실제 표시 이름입니다.
 
 | 구역 | 주요 설정 |
 |---|---|
-| Connection | Eagle API Base URL, Connection Timeout(밀리초), Test Connection |
+| Connection | Eagle API base URL, Connection timeout(밀리초), Test connection |
 | Eagle libraries | Target library/folder, 조건부 Default library, Switch back after import, Library switch timeout, Scan Eagle, 누락 프로필 정리 |
 | Image paste/drop behavior | Where to store images, What goes into the note, Thumbnail folder(기본 `attachments/eagle`), Hidden tag prefixes in card |
 | 썸네일 처리 | Thumbnail wait timeout(기본 10000 ms), Thumbnail size warning(기본 2048 KB), Remove staged copy after import |
-| Search & embed | Include metadata card, Items to pre-load for search |
-| Cloud storage provider | Active Cloud Provider와 해당 제공업체의 인증/URL |
+| Search & embed | Include metadata card, Items to pre-load for search, Show thumbnails in search |
+| Cloud storage provider | Active cloud provider와 해당 제공업체의 인증/URL |
 | Cross-platform sync | Enable cross-platform path conversion, Conversion mode, Auto-convert paths on file open, Add current computer와 라이브러리 루트 |
 | Excalidraw integration | Embed images in Excalidraw via cloud, Also add pasted screenshots to Eagle |
 
@@ -100,8 +104,8 @@ Excalidraw 연동에는 별도 Excalidraw 플러그인과 클라우드 설정이
 기본 **Render only**는 표시만 바꾸고 Markdown을 수정하지 않습니다. **Modify note source**는 파일 URL을 수정하며 마운트되지 않은 경로는 건너뜁니다. 여러 컴퓨터가 노트를 동기화한다면 render-only를 권장합니다. 휴대폰은 이 플러그인으로 데스크톱 `file://` 라이브러리를 마운트할 수 없으므로 동기화된 썸네일이나 공개 이미지를 사용합니다.
 
 ## 이전 명령 실행 전 주의
-볼트와 Eagle 라이브러리를 모두 백업하고 다른 편집을 멈춥니다. 노트 단위 이전도 이미지 선택만 한 노트에서 할 뿐, **같은 이미지를 참조하는 다른 Markdown 노트까지 수정합니다**. 가져오기와 참조 수정이 성공한 뒤 볼트 원본을 Obsidian 삭제 설정에 따라 휴지통으로 보냅니다. 시스템 휴지통을 원하면 Obsidian에서 그 방식을 선택합니다.
-생성 썸네일, 임시 파일, 참조되지 않은 자산은 제외됩니다. 실패한 항목의 원본은 남지만 **앞서 성공한 변경은 자동 롤백되지 않습니다**. 변경 파일과 실패 목록을 확인하고, 복원할 때 더 최근의 편집을 덮어쓰지 않습니다. 플러그인 설치나 설명서 열람만으로 이전은 실행되지 않습니다.
+볼트와 라이브러리를 백업합니다. 확인 창에서 파일 용량과 영향받는 노트 및 임베드 개수를 확인합니다. **다른 노트도 바뀔 수 있으며 볼트 원본은 남습니다.** 일반 링크와 Canvas는 자동으로 변경하지 않습니다. 원본을 직접 정리하기 전 별도로 확인하세요.
+참조 위치가 달라진 노트는 건너뜁니다. 이전에 성공한 변경은 자동으로 취소되지 않습니다. 다시 실행하기 전에 콘솔에서 건너뛴 파일과 Eagle에 이미 복사된 항목을 확인하세요.
 
 ## 개인정보와 한계
 - 로컬 검색은 Eagle API에 요청합니다. 명시적 가져오기는 Eagle과 지정한 볼트 위치에 쓰며 클라우드 동작은 이미지 바이트와 요청 정보를 해당 서비스에 보냅니다.
@@ -114,7 +118,7 @@ Excalidraw 연동에는 별도 Excalidraw 플러그인과 클라우드 설정이
 
 | 증상 | 확인 순서 |
 |---|---|
-| 연결 실패 | Eagle 실행과 라이브러리 열기 → API 주소/시간 확인 → Test Connection |
+| 연결 실패 | Eagle 실행과 라이브러리 열기 → API 주소/시간 확인 → Test connection |
 | 알고 있는 자료가 안 나옴 | 열린 라이브러리 확인 → 검색 범위/형식 필터 해제 → 정확한 이름 검색 |
 | Eagle 링크만 삽입됨 | 이미지 존재와 썸네일 대기 시간 확인; 임시 경로를 추측해 붙이지 않기 |
 | 삭제한 이미지가 계속 보임 | Obsidian 창 다시 로드 후 Verify Eagle references 실행; 메모리 캐시 주의 |
@@ -130,7 +134,7 @@ Excalidraw 연동에는 별도 Excalidraw 플러그인과 클라우드 설정이
 **Yohan Koo (CMDSPACE)**, https://cmdspace.work. MIT, [LICENSE](https://github.com/johnfkoo951/cmds-eagle/blob/main/LICENSE) 참조.
 
 ## 소스와 검증 기준
-`manifest.json`, `src/main.ts`, `src/settings.ts`, `src/types.ts`, `src/canonical.ts`, `src/api.ts`, `src/cloud-providers.ts`를 대조했습니다. [소스 저장소](https://github.com/johnfkoo951/cmds-eagle). 아래 기존 스크린샷은 저장 위치 선택을 보여주며 1.8.4 전체 UI를 보증하지 않습니다. 화면의 비공개 정보 노출 여부를 확인했습니다.
+`manifest.json`, `src/main.ts`, `src/settings.ts`, `src/types.ts`, `src/canonical.ts`, `src/api.ts`, `src/cloud-providers.ts`를 대조했습니다. [소스 저장소](https://github.com/johnfkoo951/cmds-eagle). 아래 기존 스크린샷은 저장 위치 선택을 보여주며 1.9.0 전체 UI를 보증하지 않습니다. 화면의 비공개 정보 노출 여부를 확인했습니다.
 ![기존 Eagle 저장 위치 선택 화면](https://raw.githubusercontent.com/johnfkoo951/cmds-eagle/main/assets/CMDS-eagle3.png)
 
 ## 부록: 기존 릴리스 이력

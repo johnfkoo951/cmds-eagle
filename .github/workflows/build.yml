@@ -19,17 +19,12 @@ jobs:
           node-version: "22"
 
       - name: Install dependencies
-        run: npm install --legacy-peer-deps
+        run: npm ci --legacy-peer-deps
 
-      - name: Build plugin
-        run: npm run build
-
-      - name: Run tests
-        run: npm test
-
-      - name: Verify output files
+      - name: Validate plugin and bundle
         run: |
-          echo "Checking build artifacts..."
-          test -f main.js && echo "✓ main.js exists" || echo "✗ main.js missing"
-          test -f manifest.json && echo "✓ manifest.json exists" || echo "✗ manifest.json missing"
-          test -f styles.css && echo "✓ styles.css exists" || echo "  styles.css not found (optional)"
+          npm run lint
+          npm run build
+          npm test
+          node check-release.mjs
+          git diff --exit-code -- main.js
