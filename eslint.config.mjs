@@ -11,6 +11,11 @@ export default [
     },
     rules: {
       "obsidianmd/sample-names": "off",
+      "obsidianmd/ui/sentence-case": ["error", {
+        ignoreWords: ["Eagle", "CMDS", "CMDSPACE", "Excalidraw", "ImgHippo", "Cloudflare", "WebDAV", "Amazon", "AWS", "S3", "R2", "URLs", "IDs", "API", "NAS", "Windows", "Linux", "macOS", "Markdown", "KB", "Synology", "Nextcloud", "ownCloud", "Worker", "Z"],
+        // Machine-readable examples, not English sentences.
+        ignoreRegex: ["^https?://", "^(attachments/eagle|us-east-1|my-bucket|your-api-key-here|cli-eagle:, r2:)$"],
+      }],
     },
   },
 ];

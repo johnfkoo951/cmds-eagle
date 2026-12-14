@@ -5,14 +5,14 @@ Obsidian plugin — Eagle 자산 라이브러리를 볼트와 연결. 검색, �
 ## Build
 
 ```bash
-npm install
+npm ci --legacy-peer-deps
 npm run dev          # watch mode
 npm run build        # tsc + esbuild production
 ```
 
 빌드 산출물 `main.js`를 볼트에 복사:
 ```bash
-cp main.js manifest.json styles.css "/Users/yohankoo/Local Obsidian_MBP/CMDSPACE_Local_MBP/.obsidian/plugins/cmds-eagle/"
+cp main.js manifest.json styles.css "${VAULT:?Set VAULT first}/.obsidian/plugins/cmds-eagle/"
 ```
 
 ## Project Structure
@@ -30,7 +30,7 @@ src/
 ## Key Info
 
 - **ID**: `cmds-eagle`
-- **Version**: 1.8.4
+- **Version**: 1.9.0
 - **Desktop only**: yes (Eagle REST API is local)
 - **GitHub**: `johnfkoo951/cmds-eagle`
 - **Naming rule**: all CMDS plugins use `cmds-` prefix
@@ -48,6 +48,6 @@ src/
 | Plugin | DEV 경로 | 설명 |
 |--------|----------|------|
 | **cmds-eagle** | (here) | Eagle 자산 연동 |
-| cmds-share | `/Users/yohankoo/DEV/cmds-share/` | 노트 웹 공유 |
-| cmds-link-bookends | `/Users/yohankoo/DEV/cmds-link-bookends/` | Bookends 참고문헌 연동 |
-| cmds-link-devonthink | `/Users/yohankoo/DEV/cmds-link-devonthink/` | DEVONthink 문서 연동 |
+| cmds-share | `../cmds-share/` | 노트 웹 공유 |
+| cmds-link-bookends | `../cmds-link-bookends/` | Bookends 참고문헌 연동 |
+| cmds-link-devonthink | `../cmds-link-devonthink/` | DEVONthink 문서 연동 |

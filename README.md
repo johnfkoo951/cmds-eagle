@@ -3,9 +3,11 @@
 # CMDS Eagle
 Bring Eagle assets into your notes, with an explicit choice between local originals, portable previews, and cloud URLs.
 
-**Version 1.8.4 | Available in Community Plugins.**
+**Version 1.9.0 | Available in Community Plugins.**
 
 Obsidian 1.6.6+ | Desktop only.
+
+**New in 1.9.0** — Browse search thumbnails, drop existing Eagle files without importing duplicates, and follow renamed files without rewriting Markdown. PDFs and videos use Eagle previews linked to the item.
 
 ![CMDS Eagle storage choice](assets/CMDS-eagle3.png)
 Choose where an image is stored. Earlier UI shown; current labels may differ.
@@ -19,7 +21,7 @@ Choose where an image is stored. Earlier UI shown; current labels may differ.
 ## Install and first use
 **Community:** Settings → Community plugins → Browse → **CMDS Eagle** → Install → Enable.
 
-**Manual:** Download `main.js`, `manifest.json`, and `styles.css` from [release 1.8.4](https://github.com/johnfkoo951/cmds-eagle/releases/tag/1.8.4), place them in `<vault>/.obsidian/plugins/cmds-eagle/`, reload Obsidian, and enable. Back up existing settings; do not copy another user’s `data.json`.
+**Manual:** Download `main.js`, `manifest.json`, and `styles.css` from [release 1.9.0](https://github.com/johnfkoo951/cmds-eagle/releases/tag/1.9.0), place them in `<vault>/.obsidian/plugins/cmds-eagle/`, reload Obsidian, and enable. Back up existing settings; do not copy another user’s `data.json`.
 
 Open Eagle, test the connection in settings, choose `photo-info` for a portable preview, then run **Search Eagle library and embed** in a sample note.
 
@@ -31,11 +33,11 @@ Open Eagle, test the connection in settings, choose `photo-info` for a portable 
 - [Issues and support](https://github.com/johnfkoo951/cmds-eagle/issues)
 
 ## Privacy and limits
-Eagle is a separately licensed desktop application. Local search needs no cloud account. Cloud uploads disclose image bytes to your provider. Migration commands can rewrite other notes and trash vault originals: back up first.
+Eagle is a separately licensed desktop application. Local search needs no cloud account. Cloud uploads disclose image bytes to your provider. Copy and relink keeps vault originals but may rewrite embeds in other notes. Back up first.
 
 ## Development
 ```sh
-npm install
+npm ci --legacy-peer-deps
 npm run build
 ```
 Build the plugin assets for local development.

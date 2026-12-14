@@ -55,7 +55,7 @@ export class CMDSPACEEagleSettingTab extends PluginSettingTab {
 		new Setting(containerEl).setName('Connection').setHeading();
 
 		new Setting(containerEl)
-			.setName('Eagle API Base URL')
+			.setName('Eagle API base URL')
 			.setDesc('The base URL for Eagle\'s local API (default: http://localhost:41595)')
 			.addText(text => text
 				.setPlaceholder('http://localhost:41595')
@@ -66,7 +66,7 @@ export class CMDSPACEEagleSettingTab extends PluginSettingTab {
 				}));
 
 		new Setting(containerEl)
-			.setName('Connection Timeout')
+			.setName('Connection timeout')
 			.setDesc('Timeout in milliseconds for API requests')
 			.addText(text => text
 				.setPlaceholder('5000')
@@ -80,7 +80,7 @@ export class CMDSPACEEagleSettingTab extends PluginSettingTab {
 				}));
 
 		new Setting(containerEl)
-			.setName('Test Connection')
+			.setName('Test connection')
 			.setDesc('Check if Eagle is running and accessible')
 			.addButton(button => button
 				.setButtonText('Test')
@@ -90,7 +90,7 @@ export class CMDSPACEEagleSettingTab extends PluginSettingTab {
 					if (info) {
 						new Notice(`✓ Connected to Eagle ${info.version} (${info.platform})`);
 					} else {
-						new Notice('✗ Failed to connect to Eagle. Make sure Eagle is running.');
+						new Notice('Failed to connect to Eagle. Make sure Eagle is running.');
 					}
 				}));
 
@@ -169,7 +169,7 @@ export class CMDSPACEEagleSettingTab extends PluginSettingTab {
 
 		new Setting(containerEl)
 			.setName('Remove missing libraries on scan')
-			.setDesc('Scan Eagle drops libraries Eagle no longer lists that are also gone from disk. Off: they stay, marked Missing, for you to remove.')
+			.setDesc('Scan Eagle drops libraries Eagle no longer lists that are also gone from disk. Off: they stay, marked missing, for you to remove.')
 			.addToggle(toggle => toggle
 				.setValue(this.plugin.settings.pruneMissingLibrariesOnScan)
 				.onChange(async (value) => {
@@ -296,7 +296,7 @@ export class CMDSPACEEagleSettingTab extends PluginSettingTab {
 
 		new Setting(containerEl)
 			.setName('Thumbnail folder')
-			.setDesc('Vault folder that receives the copied thumbnails, named by Eagle item id. Originals stay in Eagle. Used by the photo modes.')
+			.setDesc('Vault folder that receives the copied thumbnails, named by Eagle item ID. Originals stay in Eagle. Used by the photo modes.')
 			.addText(text => text
 				.setPlaceholder('attachments/eagle')
 				.setValue(this.plugin.settings.vaultThumbnailDir)
@@ -384,7 +384,7 @@ export class CMDSPACEEagleSettingTab extends PluginSettingTab {
 
 		new Setting(containerEl)
 			.setName('Include metadata card')
-			.setDesc('Add the block metadata card when inserting an Eagle link. Embeds are governed by "What goes into the note" above.')
+			.setDesc('Add the block metadata card when inserting an Eagle link. For embeds, use the link mode above.')
 			.addToggle(toggle => toggle
 				.setValue(this.plugin.settings.insertThumbnail)
 				.onChange(async (value) => {
@@ -405,19 +405,29 @@ export class CMDSPACEEagleSettingTab extends PluginSettingTab {
 					await this.plugin.saveSettings();
 				}));
 
+		new Setting(containerEl)
+			.setName('Show thumbnails in search')
+			.setDesc('Show each result\'s preview from Eagle. Previews load as rows scroll into view; turn this off if the library is on a slow network drive.')
+			.addToggle(toggle => toggle
+				.setValue(this.plugin.settings.searchShowThumbnails)
+				.onChange(async (value) => {
+					this.plugin.settings.searchShowThumbnails = value;
+					await this.plugin.saveSettings();
+				}));
+
 		this.renderSearchFiltersSettings(containerEl);
 
 		new Setting(containerEl).setName('Cloud storage provider').setHeading();
 
 		new Setting(containerEl)
-			.setName('Active Cloud Provider')
+			.setName('Active cloud provider')
 			.setDesc('Select which cloud storage to use for image uploads')
 			.addDropdown(dropdown => dropdown
 				.addOption('r2', 'Cloudflare R2')
-				.addOption('imghippo', 'ImgHippo (Free)')
+				.addOption('imghippo', 'ImgHippo (free)')
 				.addOption('s3', 'Amazon S3')
 				.addOption('webdav', 'WebDAV (Synology/NAS)')
-				.addOption('custom', 'Custom Server')
+				.addOption('custom', 'Custom server')
 				.setValue(this.plugin.settings.activeCloudProvider)
 				.onChange(async (value: CloudProviderType) => {
 					this.plugin.settings.activeCloudProvider = value;
@@ -477,8 +487,8 @@ export class CMDSPACEEagleSettingTab extends PluginSettingTab {
 		infoEl.createEl('p', { text: 'Cloudflare R2 requires a Worker for uploads. Setup:' });
 		const r2List = infoEl.createEl('ol');
 		r2List.createEl('li', { text: 'Create an R2 bucket in Cloudflare dashboard' });
-		r2List.createEl('li', { text: 'Deploy the Eagle Cloud Worker (see plugin docs)' });
-		r2List.createEl('li', { text: 'Copy Worker URL and API Key below' });
+		r2List.createEl('li', { text: 'Deploy the Eagle cloud Worker (see plugin docs)' });
+		r2List.createEl('li', { text: 'Copy Worker URL and API key below' });
 
 		new Setting(containerEl)
 			.setName('Worker URL')
@@ -498,8 +508,8 @@ export class CMDSPACEEagleSettingTab extends PluginSettingTab {
 				}));
 
 		new Setting(containerEl)
-			.setName('API Key')
-			.setDesc('API_KEY from Cloudflare Worker Variables')
+			.setName('API key')
+			.setDesc('Value of `API_KEY` from Cloudflare Worker variables')
 			.addText(text => text
 				.setPlaceholder('your-api-key-here')
 				.setValue(this.plugin.settings.cloudProviders.r2.apiKey)
@@ -537,7 +547,7 @@ export class CMDSPACEEagleSettingTab extends PluginSettingTab {
 		ihList.createEl('li', { text: 'Copy your API key and paste it below' });
 
 		new Setting(containerEl)
-			.setName('API Key')
+			.setName('API key')
 			.setDesc('Your ImgHippo API key from the settings page')
 			.addText(text => text
 				.setPlaceholder('Your ImgHippo API key')
@@ -549,14 +559,14 @@ export class CMDSPACEEagleSettingTab extends PluginSettingTab {
 				}));
 
 		new Setting(containerEl)
-			.setName('Test Connection')
+			.setName('Test connection')
 			.setDesc('Verify API key is valid')
 			.addButton(button => button
 				.setButtonText('Test')
 				.onClick(async () => {
 					const config = this.plugin.settings.cloudProviders.imghippo;
 					if (!config.apiKey) {
-						new Notice('✗ Please enter an API key first');
+						new Notice('Please enter an API key first');
 						return;
 					}
 					new Notice('✓ ImgHippo API key configured');
@@ -598,7 +608,7 @@ export class CMDSPACEEagleSettingTab extends PluginSettingTab {
 				}));
 
 		new Setting(containerEl)
-			.setName('Access Key ID')
+			.setName('Access key ID')
 			.addText(text => text
 				.setValue(this.plugin.settings.cloudProviders.s3.accessKeyId)
 				.onChange(async (value) => {
@@ -607,7 +617,7 @@ export class CMDSPACEEagleSettingTab extends PluginSettingTab {
 				}));
 
 		new Setting(containerEl)
-			.setName('Secret Access Key')
+			.setName('Secret access key')
 			.addText(text => text
 				.setValue(this.plugin.settings.cloudProviders.s3.secretAccessKey)
 				.onChange(async (value) => {
@@ -673,7 +683,7 @@ export class CMDSPACEEagleSettingTab extends PluginSettingTab {
 				}));
 
 		new Setting(containerEl)
-			.setName('Upload Path')
+			.setName('Upload path')
 			.setDesc('Directory path for uploads')
 			.addText(text => text
 				.setPlaceholder('/eagle-uploads')
@@ -934,7 +944,7 @@ export class CMDSPACEEagleSettingTab extends PluginSettingTab {
 			const listContainer = containerEl.createDiv({ cls: 'cmdspace-eagle-computer-list' });
 
 			listContainer.createEl('div', {
-				text: 'Registered Computers',
+				text: 'Registered computers',
 				cls: 'cmdspace-eagle-computer-list-title'
 			});
 

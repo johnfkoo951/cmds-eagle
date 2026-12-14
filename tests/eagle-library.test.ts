@@ -33,7 +33,7 @@ function folder(id: string, name: string, children: EagleFolder[] = [], imageCou
 
 // Shaped after the real tree returned by a live Eagle 4.0.0.
 const TREE: EagleFolder[] = [
-	folder('ML4XUV682EBDI', 'CMDS Yohan Koo', [
+	folder('ML4XUV682EBDI', 'CMDS Sample User', [
 		folder('MMMTST64WF8BD', 'Publish', [], 12),
 		folder('ML4Y3NZQWXK7J', 'Mobile Operations Center', [], 3),
 	]),
@@ -44,7 +44,7 @@ const TREE: EagleFolder[] = [
 
 test('libraryNameFromPath strips the .library suffix', () => {
 	assert.equal(
-		libraryNameFromPath('/Users/yohankoo/CMDS Sync/70. CMDS Shared Library/CMDS Design Library.library'),
+		libraryNameFromPath('/Users/example/CMDS Sync/70. CMDS Shared Library/CMDS Design Library.library'),
 		'CMDS Design Library'
 	);
 });
@@ -61,9 +61,9 @@ test('flattenFolders produces display paths depth-first in sibling order', () =>
 	assert.deepEqual(
 		flattenFolders(TREE).map(f => `${f.depth}:${f.path}`),
 		[
-			'0:CMDS Yohan Koo',
-			'1:CMDS Yohan Koo/Publish',
-			'1:CMDS Yohan Koo/Mobile Operations Center',
+			'0:CMDS Sample User',
+			'1:CMDS Sample User/Publish',
+			'1:CMDS Sample User/Mobile Operations Center',
 			'0:Projects(in progress)',
 			'1:Projects(in progress)/Jazz Blend',
 		]
@@ -101,7 +101,7 @@ test('flattenFolders handles an empty or absent tree', () => {
 
 test('folder lookup by path is exact and case-sensitive', () => {
 	const flat = flattenFolders(TREE);
-	assert.equal(findFolderByPath(flat, 'CMDS Yohan Koo/Publish')?.id, 'MMMTST64WF8BD');
+	assert.equal(findFolderByPath(flat, 'CMDS Sample User/Publish')?.id, 'MMMTST64WF8BD');
 	assert.equal(findFolderByPath(flat, 'cmds yohan koo/publish'), null);
 	assert.equal(findFolderByPath(flat, 'Publish'), null, 'a leaf name must not match a nested path');
 	assert.equal(findFolderByPath(flat, ''), null);
@@ -118,24 +118,24 @@ const PROFILE: EagleLibraryProfile = {
 	path: '/Users/x/Design.library',
 	name: 'Design',
 	defaultFolderId: 'MMMTST64WF8BD',
-	defaultFolderPath: 'CMDS Yohan Koo/Publish',
+	defaultFolderPath: 'CMDS Sample User/Publish',
 };
 
 test('resolveDefaultFolder prefers the stored id', () => {
 	assert.deepEqual(resolveDefaultFolder(flattenFolders(TREE), PROFILE), {
 		id: 'MMMTST64WF8BD',
-		path: 'CMDS Yohan Koo/Publish',
+		path: 'CMDS Sample User/Publish',
 		repaired: false,
 	});
 });
 
 test('resolveDefaultFolder recovers a re-created folder by path and flags the repair', () => {
 	const recreated: EagleFolder[] = [
-		folder('CMDS', 'CMDS Yohan Koo', [folder('NEWID12345678', 'Publish', [], 4)]),
+		folder('CMDS', 'CMDS Sample User', [folder('NEWID12345678', 'Publish', [], 4)]),
 	];
 	assert.deepEqual(resolveDefaultFolder(flattenFolders(recreated), PROFILE), {
 		id: 'NEWID12345678',
-		path: 'CMDS Yohan Koo/Publish',
+		path: 'CMDS Sample User/Publish',
 		repaired: true,
 	});
 });
@@ -191,8 +191,8 @@ test('upsertLibraryProfile updates in place, preserving position', () => {
 test('normalizeLibraryPath folds the trailing-separator forms Eagle reports', () => {
 	// Eagle's own /api/library/history returns both spellings for one library.
 	assert.equal(
-		normalizeLibraryPath('/Users/yohankoo/YHN/Yohan Koo Library.library/'),
-		normalizeLibraryPath('/Users/yohankoo/YHN/Yohan Koo Library.library')
+		normalizeLibraryPath('/Users/example/Photos/Sample User Library.library/'),
+		normalizeLibraryPath('/Users/example/Photos/Sample User Library.library')
 	);
 	assert.equal(normalizeLibraryPath('Z:\\Assets\\Shared.library\\'), 'Z:\\Assets\\Shared.library');
 	assert.equal(normalizeLibraryPath(''), '');
@@ -217,29 +217,29 @@ test('a library is never split in two by a trailing slash', () => {
 // A real note produced by linkMode 'cmds-eagle', with items from TWO libraries.
 const NOTE = `# Test
 
-![CleanShot A](file:///Users/yohankoo/CMDS%20Sync/70.%20CMDS%20Shared%20Library/CMDS%20Design%20Library.library/images/MTURWD7WYRCV7.info/CleanShot%202026-09-10%20at%2009.12.15%402x.png)
-> \`png\` · 119.0 KB · 912×684 · [Open in Eagle](eagle://item/MTURWD7WYRCV7)
+![CleanShot A](file:///Users/example/CMDS%20Sync/70.%20CMDS%20Shared%20Library/CMDS%20Design%20Library.library/images/EXAMPLEITEM01.info/CleanShot%202026-09-10%20at%2009.12.15%402x.png)
+> \`png\` · 119.0 KB · 912×684 · [Open in Eagle](eagle://item/EXAMPLEITEM01)
 
-![CleanShot B](file:///Users/yohankoo/YHN/Yohan%20Koo%20Photo.library/images/MTUS2SSBQVP8V.info/CleanShot%202026-09-10%20at%2009.17.19%402x.png)
-> \`png\` · 171.3 KB · 534×414 · [Open in Eagle](eagle://item/MTUS2SSBQVP8V)
+![CleanShot B](file:///Users/example/Photos/Sample%20User%20Photo.library/images/EXAMPLEITEM02.info/CleanShot%202026-09-10%20at%2009.17.19%402x.png)
+> \`png\` · 171.3 KB · 534×414 · [Open in Eagle](eagle://item/EXAMPLEITEM02)
 
 [link only](eagle://item/ZZZLINKONLY01)
 `;
 
 test('parseEagleReferences finds every item once, decoding percent-escapes', () => {
 	const refs = parseEagleReferences(NOTE);
-	assert.deepEqual(refs.map(r => r.id).sort(), ['MTURWD7WYRCV7', 'MTUS2SSBQVP8V', 'ZZZLINKONLY01']);
+	assert.deepEqual(refs.map(r => r.id).sort(), ['EXAMPLEITEM01', 'EXAMPLEITEM02', 'ZZZLINKONLY01']);
 
-	const a = refs.find(r => r.id === 'MTURWD7WYRCV7');
-	assert.equal(a?.libraryPath, '/Users/yohankoo/CMDS Sync/70. CMDS Shared Library/CMDS Design Library.library');
+	const a = refs.find(r => r.id === 'EXAMPLEITEM01');
+	assert.equal(a?.libraryPath, '/Users/example/CMDS Sync/70. CMDS Shared Library/CMDS Design Library.library');
 	assert.equal(
 		a?.filePath,
-		'/Users/yohankoo/CMDS Sync/70. CMDS Shared Library/CMDS Design Library.library/images/MTURWD7WYRCV7.info/CleanShot 2026-09-10 at 09.12.15@2x.png'
+		'/Users/example/CMDS Sync/70. CMDS Shared Library/CMDS Design Library.library/images/EXAMPLEITEM01.info/CleanShot 2026-09-10 at 09.12.15@2x.png'
 	);
 });
 
 test('an item embedded and deep-linked is not counted twice', () => {
-	assert.equal(parseEagleReferences(NOTE).filter(r => r.id === 'MTURWD7WYRCV7').length, 1);
+	assert.equal(parseEagleReferences(NOTE).filter(r => r.id === 'EXAMPLEITEM01').length, 1);
 });
 
 test('a deep-link-only item carries no library or file path', () => {
@@ -251,7 +251,7 @@ test('a deep-link-only item carries no library or file path', () => {
 test('references group by library, with unknown ones under an empty key', () => {
 	const grouped = groupReferencesByLibrary(parseEagleReferences(NOTE));
 	assert.equal(grouped.size, 3);
-	assert.equal(grouped.get('/Users/yohankoo/YHN/Yohan Koo Photo.library')?.length, 1);
+	assert.equal(grouped.get('/Users/example/Photos/Sample User Photo.library')?.length, 1);
 	assert.equal(grouped.get('')?.length, 1, 'the deep-link-only item has no known library');
 });
 
@@ -265,8 +265,8 @@ function profile(path: string, defaultFolderId = ''): EagleLibraryProfile {
 	return { path, name: libraryNameFromPath(path), defaultFolderId, defaultFolderPath: '' };
 }
 
-const RENAMED = '/Users/y/YHN/Yohan Koo Library.library';
-const LIVE = '/Users/y/YHN/Personal Library.library';
+const RENAMED = '/Users/y/Photos/Sample User Library.library';
+const LIVE = '/Users/y/Photos/Personal Library.library';
 const OFFLINE = '/Volumes/Archive/Shots.library';
 
 test('removeLibraryProfile drops the match and leaves the rest untouched', () => {

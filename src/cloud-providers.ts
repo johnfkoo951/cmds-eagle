@@ -350,7 +350,7 @@ export class ImgHippoProvider implements CloudProvider {
 				url: this.API_URL,
 				method: 'POST',
 				contentType: `multipart/form-data; boundary=${boundary}`,
-				body: body.buffer as ArrayBuffer,
+				body: body.buffer,
 				throw: false,
 			});
 

@@ -1,6 +1,6 @@
 {
 	"name": "cmdspace-link-eagle",
-	"version": "1.8.4",
+	"version": "1.9.0",
 	"description": "CMDSPACE Link: Eagle - Obsidian plugin for Eagle integration",
 	"main": "main.js",
 	"scripts": {
