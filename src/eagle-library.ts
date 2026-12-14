@@ -238,7 +238,7 @@ export function parseEagleReferences(content: string): EagleReference[] {
 	const byId = new Map<string, EagleReference>();
 
 	for (const match of content.matchAll(FILE_EMBED)) {
-		const libraryPath = decodePercent(match[1]);
+		const libraryPath = decodePercent(match[1]).replace(/^\/(?=[A-Za-z]:\/)/, '');
 		const id = match[2];
 		byId.set(id, {
 			id,

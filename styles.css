@@ -21,6 +21,19 @@
 	min-width: 0;
 }
 
+.cmdspace-eagle-suggestion-thumb {
+	width: 64px;
+	height: 64px;
+	flex-shrink: 0;
+	object-fit: cover;
+	border-radius: var(--radius-s);
+	background: var(--background-secondary);
+}
+
+.cmdspace-eagle-suggestion-thumb.is-empty {
+	visibility: hidden;
+}
+
 .cmdspace-eagle-suggestion-name {
 	font-weight: 500;
 	white-space: nowrap;

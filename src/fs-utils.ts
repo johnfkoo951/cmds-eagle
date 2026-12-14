@@ -12,8 +12,10 @@ export interface FsStatsLike {
 
 export interface FsPromisesLike {
 	readFile(path: string): Promise<Buffer>;
+	readFile(path: string, encoding: 'utf8'): Promise<string>;
+	readdir(path: string): Promise<string[]>;
 	stat(path: string): Promise<FsStatsLike>;
 	unlink(path: string): Promise<void>;
 }
 
-export const fsp: FsPromisesLike = promises as FsPromisesLike;
+export const fsp: FsPromisesLike = promises;

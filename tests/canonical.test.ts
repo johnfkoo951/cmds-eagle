@@ -84,6 +84,55 @@ test('cmds-eagle-photo-link wraps the original photo in its Eagle deep link', ()
 	assert.equal(modeNeedsThumbnail('cmds-eagle-photo-link'), false);
 });
 
+const POSTER_PDF: CanonicalItem = {
+	id: 'KPDF01',
+	name: 'poster',
+	ext: 'pdf',
+	size: 2097152, // 2.0 MB
+	width: 4500,
+	height: 6000,
+	tags: [],
+};
+const POSTER_PREVIEW = 'file:///Volumes/Assets/demo%20library.library/images/KPDF01.info/poster_thumbnail.png';
+const LINKED_PREVIEW = `[![poster](${POSTER_PREVIEW})](eagle://item/KPDF01)`;
+const POSTER_CARD = '> `pdf` · 2.0 MB · 4500×6000 · [Open in Eagle](eagle://item/KPDF01)';
+
+test('cmds-eagle shows the Eagle preview of a PDF, linked to the item, with the card', () => {
+	assert.equal(
+		buildCanonicalEmbed(POSTER_PDF, {
+			...DEFAULT_OPTIONS,
+			mode: 'cmds-eagle',
+			fileUrl: POSTER_PREVIEW,
+			fileUrlIsPreview: true,
+		}),
+		`${LINKED_PREVIEW}\n${POSTER_CARD}`
+	);
+});
+
+test('cmds-eagle-photo-only still links a preview, because the picture is not the asset', () => {
+	assert.equal(
+		buildCanonicalEmbed(POSTER_PDF, {
+			...DEFAULT_OPTIONS,
+			mode: 'cmds-eagle-photo-only',
+			fileUrl: POSTER_PREVIEW,
+			fileUrlIsPreview: true,
+		}),
+		LINKED_PREVIEW
+	);
+});
+
+test('cmds-eagle-photo-link renders a preview the same way it renders a photo', () => {
+	assert.equal(
+		buildCanonicalEmbed(POSTER_PDF, {
+			...DEFAULT_OPTIONS,
+			mode: 'cmds-eagle-photo-link',
+			fileUrl: POSTER_PREVIEW,
+			fileUrlIsPreview: true,
+		}),
+		LINKED_PREVIEW
+	);
+});
+
 test('only the photo modes copy bytes into the vault', () => {
 	assert.equal(modeNeedsThumbnail('photo-info'), true);
 	assert.equal(modeNeedsThumbnail('photo-only'), true);

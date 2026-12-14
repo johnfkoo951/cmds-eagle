@@ -5,8 +5,13 @@ import {
 	Notice,
 	MarkdownView,
 	Modal,
+	Platform,
 	Setting,
 } from 'obsidian';
+import { fsp } from './fs-utils';
+import { extensionOf, isBrowserRenderableImage } from './eagle-paths';
+import { pathToResourceUrl } from './platform-paths';
+import { thumbnailCandidatePaths } from './vault-assets';
 import { 
 	EagleItem,
 	FlatEagleFolder,
@@ -28,7 +33,22 @@ export interface EagleSearchModalDeps {
 	buildEmbed: (item: EagleItem) => Promise<string>;
 }
 
-export class EagleSearchModal extends FuzzySuggestModal<EagleItem> {
+// Older Electron versions only signal composition through key code 229.
+function composing(event: { isComposing: boolean; keyCode: number }): boolean {
+	return event.isComposing || event.keyCode === 229;
+}
+
+/** Keep the IME's Enter from selecting an item or closing the prompt. */
+abstract class EagleSuggestModal<T> extends FuzzySuggestModal<T> {
+	constructor(app: App) {
+		super(app);
+		this.inputEl.addEventListener('keydown', evt => {
+			if (composing(evt)) evt.stopImmediatePropagation();
+		}, true);
+	}
+}
+
+export class EagleSearchModal extends EagleSuggestModal<EagleItem> {
 	private api: EagleApiService;
 	private settings: CMDSPACEEagleSettings;
 	private buildEmbed: (item: EagleItem) => Promise<string>;
@@ -45,6 +65,13 @@ export class EagleSearchModal extends FuzzySuggestModal<EagleItem> {
 	private keywordTimer: number | null = null;
 	/** Guards the synthetic 'input' event we fire to refresh the list. */
 	private refreshing = false;
+	private closed = false;
+	/** The open library's `.library` folder, where previews are looked up on disk. */
+	private libraryPath: string | null = null;
+	/** Item id → preview src, or null when the item has none. Survives re-renders while typing. */
+	private thumbnailSrcs = new Map<string, string | null>();
+	private thumbnailItems = new WeakMap<Element, EagleItem>();
+	private thumbnailObserver: IntersectionObserver | null = null;
 
 	constructor(app: App, deps: EagleSearchModalDeps) {
 		super(app);
@@ -66,12 +93,16 @@ export class EagleSearchModal extends FuzzySuggestModal<EagleItem> {
 	async onOpen(): Promise<void> {
 		void super.onOpen();
 		this.buildFilterUI();
+		this.closed = false;
 		this.inputEl.addEventListener('input', () => this.scheduleKeywordSearch());
+		this.inputEl.addEventListener('compositionend', () => this.scheduleKeywordSearch());
 		await this.loadItems();
 	}
 
 	onClose(): void {
+		this.closed = true;
 		if (this.keywordTimer !== null) window.clearTimeout(this.keywordTimer);
+		this.thumbnailObserver?.disconnect();
 		super.onClose();
 	}
 
@@ -84,11 +115,11 @@ export class EagleSearchModal extends FuzzySuggestModal<EagleItem> {
 	 * the user types and anything new refreshes the list.
 	 */
 	private scheduleKeywordSearch(): void {
-		if (this.refreshing) return;
+		if (this.closed || this.refreshing || this.isLoading) return;
 		if (this.keywordTimer !== null) window.clearTimeout(this.keywordTimer);
 
 		const query = this.inputEl.value.trim();
-		if (query.length < 2) return;
+		if (!query) return;
 
 		this.keywordTimer = window.setTimeout(() => {
 			void this.runKeywordSearch(query);
@@ -98,6 +129,7 @@ export class EagleSearchModal extends FuzzySuggestModal<EagleItem> {
 	private async runKeywordSearch(query: string): Promise<void> {
 		try {
 			const found = await this.api.listItems({ keyword: query, limit: this.fetchLimit });
+			if (this.closed || this.inputEl.value.trim() !== query) return;
 			const added = found.filter(item => !this.knownIds.has(item.id));
 			if (added.length === 0) return;
 
@@ -111,6 +143,7 @@ export class EagleSearchModal extends FuzzySuggestModal<EagleItem> {
 
 	/** Re-runs the suggester without re-entering the keyword search. */
 	private refreshList(): void {
+		if (this.closed) return;
 		this.refreshing = true;
 		this.inputEl.dispatchEvent(new Event('input'));
 		this.refreshing = false;
@@ -188,7 +221,9 @@ export class EagleSearchModal extends FuzzySuggestModal<EagleItem> {
 
 	private isTypeCategoryActive(category: FileTypeCategory): boolean {
 		const extensions = this.getExtensionsForCategory(category);
-		return extensions.some(ext => this.activeFileTypes.has(ext));
+		return category === 'all'
+			? extensions.every(ext => this.activeFileTypes.has(ext))
+			: extensions.some(ext => this.activeFileTypes.has(ext));
 	}
 
 	private getExtensionsForCategory(category: FileTypeCategory): readonly string[] {
@@ -250,7 +285,11 @@ export class EagleSearchModal extends FuzzySuggestModal<EagleItem> {
 				return;
 			}
 
-			const libraryName = await this.api.getLibraryName();
+			const [libraryName, libraryPath] = await Promise.all([
+				this.api.getLibraryName(),
+				this.settings.searchShowThumbnails ? this.api.getLibraryPath() : Promise.resolve(null),
+			]);
+			this.libraryPath = libraryPath ? libraryPath.replace(/\\/g, '/').replace(/\/+$/, '') : null;
 			if (this.libraryNameEl && libraryName) {
 				this.libraryNameEl.setText(`📚 ${libraryName}`);
 			}
@@ -275,6 +314,7 @@ export class EagleSearchModal extends FuzzySuggestModal<EagleItem> {
 			new Notice('Failed to load Eagle items. Check console for details.');
 		} finally {
 			this.isLoading = false;
+			this.scheduleKeywordSearch();
 		}
 	}
 
@@ -305,11 +345,14 @@ export class EagleSearchModal extends FuzzySuggestModal<EagleItem> {
 
 	renderSuggestion(match: FuzzyMatch<EagleItem>, el: HTMLElement): void {
 		const item = match.item;
-		
+
 		const container = el.createDiv({ cls: 'cmdspace-eagle-suggestion' });
+		if (this.settings.searchShowThumbnails) {
+			this.renderThumbnail(container, item);
+		}
 		const infoDiv = container.createDiv({ cls: 'cmdspace-eagle-suggestion-info' });
 		infoDiv.createDiv({ cls: 'cmdspace-eagle-suggestion-name', text: item.name });
-		
+
 		const metaDiv = infoDiv.createDiv({ cls: 'cmdspace-eagle-suggestion-meta' });
 		metaDiv.createSpan({ text: item.ext.toUpperCase() });
 		metaDiv.createSpan({ text: ' • ' });
@@ -330,14 +373,103 @@ export class EagleSearchModal extends FuzzySuggestModal<EagleItem> {
 		}
 	}
 
+	/**
+	 * A preview beside each result. The list is rebuilt on every keystroke, so a
+	 * preview found once is reused; the rest are looked up only when their row
+	 * scrolls into view, which keeps a long result list on a network library cheap.
+	 */
+	private renderThumbnail(container: HTMLElement, item: EagleItem): void {
+		const img = container.createEl('img', {
+			cls: 'cmdspace-eagle-suggestion-thumb',
+			attr: { alt: '', decoding: 'async' },
+		});
+
+		const known = this.thumbnailSrcs.get(item.id);
+		if (known !== undefined) {
+			this.showThumbnail(img, known);
+			return;
+		}
+		this.thumbnailItems.set(img, item);
+		this.getThumbnailObserver().observe(img);
+	}
+
+	private getThumbnailObserver(): IntersectionObserver {
+		if (!this.thumbnailObserver) {
+			this.thumbnailObserver = new IntersectionObserver((entries) => {
+				for (const entry of entries) {
+					if (!entry.isIntersecting) continue;
+					this.thumbnailObserver?.unobserve(entry.target);
+					const item = this.thumbnailItems.get(entry.target);
+					if (item) void this.loadThumbnail(entry.target as HTMLImageElement, item);
+				}
+			}, { root: this.resultContainerEl, rootMargin: '200px 0px' });
+		}
+		return this.thumbnailObserver;
+	}
+
+	private async loadThumbnail(img: HTMLImageElement, item: EagleItem): Promise<void> {
+		let src = this.thumbnailSrcs.get(item.id);
+		if (src === undefined) {
+			src = await this.findThumbnailSrc(item);
+			this.thumbnailSrcs.set(item.id, src);
+		}
+		this.showThumbnail(img, src);
+	}
+
+	private showThumbnail(img: HTMLImageElement, src: string | null): void {
+		if (!src) {
+			img.addClass('is-empty');
+			return;
+		}
+		img.addEventListener('error', () => img.addClass('is-empty'), { once: true });
+		img.src = src;
+	}
+
+	/**
+	 * Eagle's preview, or the original when Eagle made none (small images). The
+	 * likely paths are checked on disk first so most rows cost no API call; Eagle
+	 * is asked only when the name on disk differs from the item name.
+	 */
+	private async findThumbnailSrc(item: EagleItem): Promise<string | null> {
+		const candidates: string[] = [];
+		if (this.libraryPath) {
+			const folder = `${this.libraryPath}/images/${item.id}.info`;
+			candidates.push(`${folder}/${item.name}_thumbnail.png`);
+			if (isBrowserRenderableImage(item.ext)) {
+				candidates.push(`${folder}/${item.name}.${item.ext}`);
+			}
+		}
+		for (const path of candidates) {
+			if (await this.isFile(path)) return pathToResourceUrl(path, Platform.resourcePathPrefix);
+		}
+
+		const reported = await this.api.getThumbnailPath(item.id);
+		if (!reported) return null;
+		for (const path of thumbnailCandidatePaths(reported)) {
+			if (isBrowserRenderableImage(extensionOf(path)) && await this.isFile(path)) {
+				return pathToResourceUrl(path, Platform.resourcePathPrefix);
+			}
+		}
+		return null;
+	}
+
+	private async isFile(path: string): Promise<boolean> {
+		try {
+			return (await fsp.stat(path)).isFile();
+		} catch {
+			return false;
+		}
+	}
+
 	onChooseItem(item: EagleItem, evt: MouseEvent | KeyboardEvent): void {
+		if ('isComposing' in evt && (composing(evt))) return;
 		void this.insertItemLink(item);
 	}
 
 	private async insertItemLink(item: EagleItem): Promise<void> {
 		const activeView = this.app.workspace.getActiveViewOfType(MarkdownView);
 		if (!activeView) {
-			new Notice('No active markdown editor');
+			new Notice('No active Markdown editor');
 			return;
 		}
 
@@ -417,7 +549,7 @@ export interface FolderChoice {
 	newFolderName?: string;
 }
 
-export class EagleFolderModal extends FuzzySuggestModal<FolderChoice> {
+export class EagleFolderModal extends EagleSuggestModal<FolderChoice> {
 	private folders: FlatEagleFolder[];
 	private onSelect: (choice: FolderChoice) => void;
 	private allowCreate: boolean;
@@ -506,7 +638,7 @@ export class EagleFolderModal extends FuzzySuggestModal<FolderChoice> {
 	}
 }
 
-export class EagleLibraryModal extends FuzzySuggestModal<EagleLibraryProfile> {
+export class EagleLibraryModal extends EagleSuggestModal<EagleLibraryProfile> {
 	private libraries: EagleLibraryProfile[];
 	private activePath: string;
 	private onSelect: (library: EagleLibraryProfile) => void;
@@ -579,7 +711,7 @@ export class ImagePasteChoiceModal extends Modal {
 		const buttonContainer = contentEl.createDiv({ cls: 'cmdspace-paste-buttons' });
 
 		const eagleBtn = buttonContainer.createEl('button', { 
-			text: 'Eagle (Local)',
+			text: 'Eagle (local)',
 			cls: 'mod-cta'
 		});
 		eagleBtn.addEventListener('click', () => {
@@ -587,7 +719,7 @@ export class ImagePasteChoiceModal extends Modal {
 			this.close();
 		});
 
-		const localBtn = buttonContainer.createEl('button', { text: 'Vault (Local)' });
+		const localBtn = buttonContainer.createEl('button', { text: 'Vault (local)' });
 		localBtn.addEventListener('click', () => {
 			this.response.choice = 'local';
 			this.close();
@@ -628,11 +760,7 @@ export class ImagePasteChoiceModal extends Modal {
 	}
 }
 
-/**
- * Confirmation gate for actions that move files out of the vault. The vault
- * backfill is reversible (originals go to the system trash) but not silent —
- * the user sees the count and total size before anything moves.
- */
+/** Confirm the operation and its scope before changing notes. */
 export interface ConfirmActionOptions {
 	title: string;
 	body: string;
@@ -684,5 +812,22 @@ export class ConfirmActionModal extends Modal {
 		return new Promise((resolve) => {
 			this.resolvePromise = resolve;
 		});
+	}
+}
+
+/** Preserve remote results on save conflicts without automatically copying private URLs. */
+export class UploadRecoveryModal extends Modal {
+	constructor(app: App, private links: string[]) {
+		super(app);
+	}
+
+	onOpen(): void {
+		this.titleEl.setText('Uploaded links');
+		this.contentEl.createEl('p', { text: 'The note changed or could not be saved. Review these links before closing. No second upload is needed.' });
+		this.contentEl.createEl('pre', { text: this.links.join('\n') });
+		new Setting(this.contentEl).addButton(button => button.setButtonText('Copy links').onClick(async () => {
+			await navigator.clipboard.writeText(this.links.join('\n'));
+			new Notice('Links copied');
+		}));
 	}
 }

@@ -5,6 +5,11 @@
 //
 // Rules: thumbnail filename is always keyed by item id, the image path is
 // relative to the note file, and the metadata card is exactly one line.
+//
+// In the original-file modes, a file an <img> cannot draw (PDF, video, PSD …)
+// is shown through Eagle's own preview, always linked to the item:
+//
+//   [![poster](file:///…/images/KXYZ01.info/poster_thumbnail.png)](eagle://item/KXYZ01)
 // Keep the implementation and contract tests in sync when changing the rendered form.
 
 import type { LinkMode } from './types';
@@ -29,6 +34,12 @@ export interface CanonicalRenderOptions {
 	thumbnailRelativePath: string | null;
 	/** Absolute `file://` URL of the original. Only the `cmds-eagle*` modes use it. */
 	fileUrl?: string | null;
+	/**
+	 * Set when `fileUrl` is Eagle's generated preview rather than the original:
+	 * a PDF, a video or any file an `<img>` cannot draw. The preview is always
+	 * wrapped in the deep link, because the picture is not the asset itself.
+	 */
+	fileUrlIsPreview?: boolean;
 	hiddenTagPrefixes: string[];
 	normalizeTag?: (tag: string) => string;
 	/** Public URL of the cloud copy, when the item has been uploaded. Rendered as a card segment. */
@@ -134,8 +145,9 @@ export function buildMetadataCard(item: CanonicalItem, options: CanonicalRenderO
 
 /**
  * The line (or two) that goes into the note. The original-photo modes use a
- * `file://` URL when available; every file-backed mode degrades to a plain deep
- * link when its input is missing — never to a temp-file reference.
+ * `file://` URL when available, or Eagle's preview for files an `<img>` cannot
+ * draw; every file-backed mode degrades to a plain deep link when its input is
+ * missing — never to a temp-file reference.
  */
 export function buildCanonicalEmbed(item: CanonicalItem, options: CanonicalRenderOptions): string {
 	const alt = escapeMarkdownAltText(item.name);
@@ -149,7 +161,13 @@ export function buildCanonicalEmbed(item: CanonicalItem, options: CanonicalRende
 			break;
 		case 'cmds-eagle':
 		case 'cmds-eagle-photo-only':
-			embed = options.fileUrl ? `![${alt}](${options.fileUrl})` : linkOnly;
+			if (!options.fileUrl) {
+				embed = linkOnly;
+			} else if (options.fileUrlIsPreview) {
+				embed = `[![${alt}](${options.fileUrl})](${deeplink})`;
+			} else {
+				embed = `![${alt}](${options.fileUrl})`;
+			}
 			break;
 		case 'cmds-eagle-photo-link':
 			embed = options.fileUrl ? `[![${alt}](${options.fileUrl})](${deeplink})` : linkOnly;

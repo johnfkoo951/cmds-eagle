@@ -306,6 +306,8 @@ export interface CMDSPACEEagleSettings {
 	 * back to Eagle's server-side keyword search, so nothing is unreachable.
 	 */
 	searchFetchLimit: number;
+	/** Show each result's Eagle preview in the search modal. */
+	searchShowThumbnails: boolean;
 	cloudProviders: {
 		r2: R2ProviderConfig;
 		s3: S3ProviderConfig;
@@ -365,6 +367,7 @@ export const DEFAULT_SETTINGS: CMDSPACEEagleSettings = {
 	searchScope: ['name', 'tags'],
 	searchFileTypes: [...SUPPORTED_IMAGE_EXTENSIONS],
 	searchFetchLimit: 5000,
+	searchShowThumbnails: true,
 	cloudProviders: {
 		r2: {
 			type: 'r2',

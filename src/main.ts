@@ -52,7 +52,22 @@ import {
 } from './platform-paths';
 import { processRenderedImageMutations } from './rendered-images';
 import { resolveAttachmentPath } from './attachment-path';
+import { applyExactEdits, applyUploadedEdits, type NoteEdit } from './note-edits';
 import { fsp } from './fs-utils';
+import {
+	currentFileNameFor,
+	extensionOf,
+	isBrowserRenderableImage,
+	isEagleLibraryPath,
+	isThumbnailFileName,
+	parseEagleInfoPath,
+	planDrop,
+	stemOf,
+	type DropPlan,
+	type EagleInfoPath,
+	type EagleItemMetadata,
+} from './eagle-paths';
+import { droppedFilePath } from './dropped-file-path';
 import { 
 	EagleApiService, 
 	buildEagleItemUrl, 
@@ -63,6 +78,7 @@ import {
 } from './api';
 import {
 	ConfirmActionModal,
+	UploadRecoveryModal,
 	EagleFolderModal,
 	EagleLibraryModal,
 	EagleSearchModal,
@@ -82,6 +98,26 @@ interface ExcalidrawViewLike {
 /** Where pasted bytes are staged before Eagle imports them. */
 const TEMP_DIR = '.eagle-temp';
 
+/** Marks the `src` a rendered image was last checked for an Eagle rename. */
+const RENAME_CHECKED_ATTR = 'data-eagle-rename-checked';
+const RENAME_LOOKUP_TTL_MS = 10000;
+const RENAME_LOOKUP_MAX_ENTRIES = 500;
+
+/** Pasted or dropped files the capture settings import. */
+const CAPTURABLE_IMAGE_TYPES: ReadonlySet<string> = new Set([
+	'image/jpeg',
+	'image/jpg',
+	'image/png',
+	'image/gif',
+	'image/webp',
+	'image/bmp',
+	'image/svg+xml',
+	'image/tiff',
+	'image/heic',
+	'image/heif',
+	'image/avif',
+]);
+
 /**
  * A staged file tracked by both paths: the absolute one Eagle needs to import it,
  * and the vault-relative one the adapter needs to delete it afterwards.
@@ -96,10 +132,9 @@ export default class CMDSPACELinkEagle extends Plugin {
 	api: EagleApiService;
 	private lastModifiedFile: string | null = null;
 	private attachedExcalidrawContainers = new WeakSet<HTMLElement>();
+	private renameLookups = new Map<string, { at: number; result: Promise<{ fileName: string; name: string } | null> }>();
 
 	async onload(): Promise<void> {
-		console.log('[CMDS Eagle] Loading plugin v1.6.0');
-
 		await this.loadSettings();
 		this.api = new EagleApiService(this.settings);
 
@@ -171,7 +206,7 @@ export default class CMDSPACELinkEagle extends Plugin {
 
 		this.addCommand({
 			id: 'migrate-note-images-to-eagle',
-			name: 'Move this note\'s local images into Eagle',
+			name: 'Copy this note\'s local images into Eagle',
 			callback: async () => {
 				await this.migrateLocalImagesToEagle('note');
 			},
@@ -179,7 +214,7 @@ export default class CMDSPACELinkEagle extends Plugin {
 
 		this.addCommand({
 			id: 'migrate-vault-images-to-eagle',
-			name: 'Move all local images in the vault into Eagle',
+			name: 'Copy all referenced local images in the vault into Eagle',
 			callback: async () => {
 				await this.migrateLocalImagesToEagle('vault');
 			},
@@ -207,9 +242,10 @@ export default class CMDSPACELinkEagle extends Plugin {
 		this.registerEvent(
 			this.app.workspace.on('editor-drop', (evt: DragEvent, editor: Editor) => {
 				if (evt.defaultPrevented) return;
-				if (!this.willHandleDrop(evt)) return;
+				const plan = this.planEditorDrop(evt);
+				if (!plan) return;
 				evt.preventDefault();
-				void this.handleDrop(evt, editor);
+				void this.handleDrop(plan, editor);
 			})
 		);
 
@@ -254,29 +290,20 @@ export default class CMDSPACELinkEagle extends Plugin {
 
 		this.registerEvent(
 			this.app.workspace.on('file-open', (file: TFile | null) => {
-				console.log(`[CMDS Eagle] file-open event: ${file?.path}`);
-				console.log(`[CMDS Eagle] enableCrossPlatform: ${this.settings.enableCrossPlatform}`);
-				console.log(`[CMDS Eagle] autoConvertCrossPlatformPaths: ${this.settings.autoConvertCrossPlatformPaths}`);
-				console.log(`[CMDS Eagle] conversionMode: ${this.settings.crossPlatformConversionMode}`);
-				console.log(`[CMDS Eagle] lastModifiedFile: ${this.lastModifiedFile}`);
-				
 				if (file && this.settings.enableCrossPlatform && this.settings.autoConvertCrossPlatformPaths) {
 					if (this.settings.crossPlatformConversionMode === 'render-only') {
 						// Rendering never edits the note, so a recent vault modification
 						// must not suppress conversion of Live Preview images.
 						window.setTimeout(() => this.autoConvertRenderOnlyOnFileOpen(), 300);
 					} else if (this.lastModifiedFile !== file.path) {
-						console.log(`[CMDS Eagle] Triggering auto-conversion for: ${file.path}`);
 						window.setTimeout(() => { void this.autoConvertOnFileOpen(file); }, 300);
-					} else {
-						console.log(`[CMDS Eagle] Skipping - file was just modified by us`);
 					}
 				}
 				this.lastModifiedFile = null;
 			})
 		);
 
-		this.addRibbonIcon('image', 'CMDSPACE: Eagle', () => {
+		this.addRibbonIcon('image', 'Search Eagle library', () => {
 			this.openSearchModal();
 		});
 
@@ -284,7 +311,6 @@ export default class CMDSPACELinkEagle extends Plugin {
 	}
 
 	onunload(): void {
-		console.log('[CMDS Eagle] Unloading plugin');
 	}
 
 	async loadSettings(): Promise<void> {
@@ -315,7 +341,7 @@ export default class CMDSPACELinkEagle extends Plugin {
 		delete this.settings.captureMode;
 		delete this.settings.insertMetadataCard;
 		await this.saveSettings();
-		console.log(`[CMDS Eagle] Migrated captureMode="${legacy}" to imagePasteBehavior="${this.settings.imagePasteBehavior}" + linkMode="${this.settings.linkMode}"`);
+		console.debug(`[CMDS Eagle] Migrated captureMode="${legacy}" to imagePasteBehavior="${this.settings.imagePasteBehavior}" + linkMode="${this.settings.linkMode}"`);
 	}
 
 	// ---------------------------------------------------------------------------
@@ -720,7 +746,7 @@ export default class CMDSPACELinkEagle extends Plugin {
 	private async restoreLibrary(previousPath: string, expectedPath: string): Promise<void> {
 		const now = await this.api.getActiveLibrary();
 		if (now && normalizeLibraryPath(now.path) !== normalizeLibraryPath(expectedPath)) {
-			console.log('[CMDS Eagle] library changed during the operation; leaving Eagle on', now.path);
+			console.debug('[CMDS Eagle] library changed during the operation; leaving Eagle on', now.path);
 			return;
 		}
 		await this.api.switchLibrary(previousPath, { timeoutMs: this.settings.librarySwitchTimeoutMs });
@@ -880,7 +906,7 @@ ${item.annotation ? `> | **Annotation** | ${item.annotation} |\n` : ''}${linkSec
 		for (const id of eagleLinks) {
 			const item = await this.api.getItemInfo(id);
 			if (item) {
-				console.log(`Refreshed: ${item.name}`);
+				console.debug(`[CMDS Eagle] Refreshed: ${item.name}`);
 			}
 		}
 
@@ -1021,7 +1047,7 @@ ${item.annotation ? `> | **Annotation** | ${item.annotation} |\n` : ''}${linkSec
 			}
 		}
 		
-		if (!itemId && this.isEagleLibraryPath(clipboardText)) {
+		if (!itemId && isEagleLibraryPath(clipboardText)) {
 			directFilePath = clipboardText;
 			const idMatch = clipboardText.match(/images\/([A-Z0-9]+)\.info/i);
 			if (idMatch) {
@@ -1125,7 +1151,7 @@ ${item.annotation ? `> | **Annotation** | ${item.annotation} |\n` : ''}${linkSec
 			}
 		}
 		
-		if (!itemId && this.isEagleLibraryPath(clipboardText)) {
+		if (!itemId && isEagleLibraryPath(clipboardText)) {
 			directFilePath = clipboardText;
 			const idMatch = clipboardText.match(/images\/([A-Z0-9]+)\.info/i);
 			if (idMatch) {
@@ -1213,12 +1239,9 @@ ${item.annotation ? `> | **Annotation** | ${item.annotation} |\n` : ''}${linkSec
 	/** Live Preview creates and reuses image nodes after Markdown post-processors run. */
 	private observeRenderedImages(): void {
 		const observer = new MutationObserver((mutations) => {
-			if (!this.settings.enableCrossPlatform) return;
-			if (this.settings.crossPlatformConversionMode !== 'render-only') return;
-
 			processRenderedImageMutations(
 				mutations,
-				image => this.convertImageSrcForRendering(image)
+				image => this.processRenderedImage(image)
 			);
 		});
 		observer.observe(this.app.workspace.containerEl, {
@@ -1245,13 +1268,80 @@ ${item.annotation ? `> | **Annotation** | ${item.annotation} |\n` : ''}${linkSec
 	}
 
 	private processFileUrls(el: HTMLElement): void {
-		if (!this.settings.enableCrossPlatform) return;
-		if (this.settings.crossPlatformConversionMode !== 'render-only') return;
-
-		const images = el.querySelectorAll('img');
-		images.forEach((img) => {
-			this.convertImageSrcForRendering(img);
+		el.querySelectorAll('img').forEach((img) => {
+			this.processRenderedImage(img);
 		});
+	}
+
+	/** Every rendered image passes through here, from Reading view and Live Preview alike. */
+	private processRenderedImage(img: HTMLImageElement): void {
+		// Remap first: a rename is looked up in this computer's copy of the library.
+		if (this.settings.enableCrossPlatform && this.settings.crossPlatformConversionMode === 'render-only') {
+			this.convertImageSrcForRendering(img);
+		}
+		this.followEagleRename(img);
+	}
+
+	/**
+	 * Keeps an original-file embed rendering after the item is renamed in Eagle.
+	 * Eagle renames the files inside the item's `<ID>.info` folder but never the
+	 * folder itself, so when the linked file is gone, the item's current file is
+	 * looked up in metadata.json and only the rendered image is repointed. The
+	 * note is left as written, and Eagle does not need to be running.
+	 */
+	private followEagleRename(img: HTMLImageElement): void {
+		const src = img.getAttribute('src');
+		if (!src || !src.includes('.info') || img.getAttribute(RENAME_CHECKED_ATTR) === src) return;
+		img.setAttribute(RENAME_CHECKED_ATTR, src);
+
+		const path = extractPathFromImageSrc(src);
+		const info = path ? parseEagleInfoPath(path) : null;
+		if (!path || !info) return;
+		void this.repointRenamedImage(img, src, path, info);
+	}
+
+	private async repointRenamedImage(
+		img: HTMLImageElement,
+		src: string,
+		path: string,
+		info: EagleInfoPath
+	): Promise<void> {
+		if (await this.pathExists(path)) return;
+
+		const current = await this.currentEagleFile(info);
+		if (!current || current.fileName === info.fileName) return;
+		// Live Preview may have reused the element for another image meanwhile.
+		if (img.getAttribute('src') !== src) return;
+
+		const resolvedSrc = pathToResourceUrl(`${info.dir}/${current.fileName}`, Platform.resourcePathPrefix);
+		img.setAttribute(RENAME_CHECKED_ATTR, resolvedSrc);
+		img.setAttribute('src', resolvedSrc);
+
+		// A caption that showed the old name follows the rename; a custom one stays.
+		const alt = img.getAttribute('alt');
+		if (alt === stemOf(info.fileName) || alt === info.fileName) {
+			img.setAttribute('alt', current.name);
+		}
+	}
+
+	/**
+	 * The file that now plays the linked file's role in its item folder. Cached
+	 * briefly because Live Preview re-creates image nodes while scrolling.
+	 */
+	private currentEagleFile(info: EagleInfoPath): Promise<{ fileName: string; name: string } | null> {
+		const role = isThumbnailFileName(info.fileName) ? 'preview' : 'original';
+		const key = `${info.dir}\n${role}`;
+		const cached = this.renameLookups.get(key);
+		if (cached && Date.now() - cached.at < RENAME_LOOKUP_TTL_MS) return cached.result;
+
+		if (this.renameLookups.size >= RENAME_LOOKUP_MAX_ENTRIES) this.renameLookups.clear();
+		const result = this.readEagleItemFolder(info.dir).then(folder => {
+			if (!folder) return null;
+			const fileName = currentFileNameFor(info.fileName, folder.metadata, folder.entries);
+			return fileName ? { fileName, name: folder.metadata.name } : null;
+		});
+		this.renameLookups.set(key, { at: Date.now(), result });
+		return result;
 	}
 
 	/**
@@ -1314,11 +1404,9 @@ ${item.annotation ? `> | **Annotation** | ${item.annotation} |\n` : ''}${linkSec
 
 		const text = clipboardData.getData('text/plain').trim();
 		if (isEagleLocalhostUrl(text)) return true;
-		if (this.isEagleLibraryPath(text)) return true;
+		if (isEagleLibraryPath(text)) return true;
 
-		const { files } = clipboardData;
-		if (!files || !this.allFilesAreImages(files)) return false;
-		return this.settings.imagePasteBehavior !== 'local';
+		return this.planFiles(clipboardData.files) !== null;
 	}
 
 	private async handlePaste(evt: ClipboardEvent, editor: Editor): Promise<void> {
@@ -1332,39 +1420,57 @@ ${item.annotation ? `> | **Annotation** | ${item.annotation} |\n` : ''}${linkSec
 			return;
 		}
 
-		if (this.isEagleLibraryPath(text)) {
+		if (isEagleLibraryPath(text)) {
 			await this.handleEagleLibraryPathPaste(text, editor);
 			return;
 		}
 
-		const { files } = clipboardData;
-		if (!files || !this.allFilesAreImages(files)) return;
-
-		await this.captureImageFiles(files, editor);
+		// Read the files before the first await; the clipboard is only readable
+		// while the event is being dispatched.
+		const plan = this.planFiles(clipboardData.files);
+		if (plan) await this.handleDrop(plan, editor);
 	}
 
 	// Synchronous gate for the editor-drop handler (see willHandlePaste).
-	private willHandleDrop(evt: DragEvent): boolean {
-		const { files } = evt.dataTransfer || { files: null };
-		if (!files || !this.allFilesAreImages(files)) return false;
-		return this.settings.imagePasteBehavior !== 'local';
+	private planEditorDrop(evt: DragEvent): DropPlan<File> | null {
+		return this.planFiles(evt.dataTransfer?.files ?? null);
 	}
 
-	private async handleDrop(evt: DragEvent, editor: Editor): Promise<void> {
-		const { files } = evt.dataTransfer || { files: null };
-		if (!files || !this.allFilesAreImages(files)) return;
-
-		await this.captureImageFiles(files, editor);
+	/**
+	 * Splits pasted or dropped files into ones that already live in an Eagle
+	 * library and ones to capture. Null leaves the event to Obsidian.
+	 */
+	private planFiles(files: FileList | null): DropPlan<File> | null {
+		if (!files || files.length === 0) return null;
+		const captures = this.settings.imagePasteBehavior !== 'local';
+		return planDrop(
+			Array.from(files),
+			file => droppedFilePath(file),
+			file => captures && this.isImageFile(file)
+		);
 	}
 
-	// Shared by paste and drop — the two entry points differ only in how they
-	// obtain the FileList.
-	private async captureImageFiles(files: FileList, editor: Editor): Promise<void> {
+	/** Links files that are already in Eagle, then captures the rest. */
+	private async handleDrop(plan: DropPlan<File>, editor: Editor): Promise<void> {
+		for (let i = 0; i < plan.eaglePaths.length; i++) {
+			// A blank line keeps the next embed out of the previous metadata card's quote.
+			if (i > 0) editor.replaceSelection('\n\n');
+			await this.handleEagleLibraryPathPaste(plan.eaglePaths[i], editor);
+		}
+
+		if (plan.capture.length > 0) {
+			if (plan.eaglePaths.length > 0) editor.replaceSelection('\n\n');
+			await this.captureImageFiles(plan.capture, editor);
+		}
+	}
+
+	// Shared by paste and drop.
+	private async captureImageFiles(files: File[], editor: Editor): Promise<void> {
 		if (this.settings.imagePasteBehavior === 'local') {
 			return;
 		}
 
-		const filesCopy = Array.from(files);
+		const filesCopy = files;
 
 		if (this.settings.imagePasteBehavior === 'eagle') {
 			for (const file of filesCopy) {
@@ -1666,91 +1772,88 @@ ${item.annotation ? `> | **Annotation** | ${item.annotation} |\n` : ''}${linkSec
 	}
 
 	// ── Vault backfill ──────────────────────────────────────────────────────
-	// Existing vaults already carry originals. These commands move them into
-	// Eagle, rewrite every reference to the canonical form, and send the vault
-	// copy to the system trash — reversible, but never silent.
-
+	// Plan once per note. Several images can share a line, so sequential writes
+	// using cached offsets would invalidate the rest of the batch.
 	private async migrateLocalImagesToEagle(scope: 'note' | 'vault'): Promise<void> {
 		if (!(await this.api.isConnected())) {
 			new Notice('Eagle is not running — start it and try again');
 			return;
 		}
-
 		const targets = this.collectMigratableImages(scope);
 		if (!targets) return;
-		if (targets.length === 0) {
-			new Notice(scope === 'vault' ? 'No local images found in the vault' : 'No local images found in this note');
+		if (!targets.length) {
+			new Notice('No referenced local images found');
 			return;
 		}
-
+		const selected = new Set(targets);
+		const plan = new Map<TFile, { source: TFile; at: number; before: string }[]>();
+		let count = 0;
+		for (const note of this.app.vault.getMarkdownFiles()) {
+			const entries = [];
+			for (const embed of this.app.metadataCache.getFileCache(note)?.embeds ?? []) {
+				const source = this.app.metadataCache.getFirstLinkpathDest(embed.link, note.path);
+				if (!source || !selected.has(source)) continue;
+				entries.push({ source, at: embed.position.start.offset, before: embed.original });
+			}
+			if (entries.length) plan.set(note, entries);
+			count += entries.length;
+		}
+		if (!count) {
+			new Notice('References changed. Try again after indexing finishes.');
+			return;
+		}
 		const totalMB = (targets.reduce((sum, file) => sum + file.stat.size, 0) / (1024 * 1024)).toFixed(1);
 		const modal = new ConfirmActionModal(this.app, {
-			title: 'Move images into Eagle',
-			body: `${targets.length} image(s), ${totalMB} MB. Each one is imported into Eagle, every reference to it is rewritten to a thumbnail reference, and the vault copy is moved to the system trash.`,
-			confirmLabel: 'Move to Eagle',
+			title: 'Copy images into Eagle',
+			body: `Copy ${targets.length} image(s), ${totalMB} MB, and replace ${count} embed(s) across ${plan.size} Markdown note(s) using ${this.settings.linkMode}. This may change other notes. Vault originals are kept. Back up first.`,
+			confirmLabel: 'Copy and relink',
 		});
 		modal.open();
 		if (!(await modal.getResponse())) return;
 
-		new Notice(`Moving ${targets.length} image(s) into Eagle…`);
-
-		let moved = 0;
-		const failures: string[] = [];
-		// One library switch for the whole batch. Wrapping each image instead would
-		// cost a ~1s switch per file and leave the library flapping.
+		const failed: string[] = [];
+		let replaced = 0;
 		const ran = await this.runInTargetLibrary(async folderId => {
+			const imported = new Map<TFile, { item: EagleItem; originalFilePath: string }>();
 			for (const file of targets) {
-				const succeeded = await this.migrateSingleImage(file, folderId);
-				if (succeeded) {
-					moved++;
-				} else {
-					failures.push(file.path);
+				try {
+					const result = await this.api.addFromPath({ path: this.getAbsolutePath(file.path), name: file.basename, folderId });
+					const item = result.success && result.itemId ? await this.waitForImportedItem(result.itemId) : null;
+					const originalFilePath = item && await this.waitForImportedOriginal(item);
+					if (item && originalFilePath) imported.set(file, { item, originalFilePath });
+					else failed.push(file.path);
+				} catch {
+					failed.push(file.path);
+				}
+			}
+			for (const [note, entries] of plan) {
+				try {
+					const edits: NoteEdit[] = [];
+					for (const { source, at, before } of entries) {
+						const copy = imported.get(source);
+						if (!copy) continue;
+						const after = await this.buildEmbedForItem(copy.item, note.path, {
+							includeCard: false, originalFilePath: copy.originalFilePath,
+						});
+						edits.push({ at, before, after });
+					}
+					if (!edits.length) continue;
+					await this.app.vault.process(note, latest => {
+						const next = applyExactEdits(latest, edits);
+						if (next === null) throw new Error('Stale embed positions');
+						return next;
+					});
+					replaced += edits.length;
+				} catch {
+					failed.push(note.path);
 				}
 			}
 			return true;
 		});
 		if (!ran) return;
-
-		if (failures.length > 0) {
-			console.warn('[CMDS Eagle] Files left in the vault:', failures);
-		}
-		new Notice(
-			failures.length === 0
-				? `Moved ${moved} image(s) into Eagle`
-				: `Moved ${moved} image(s); ${failures.length} left in the vault — see console`
-		);
-	}
-
-	/**
-	 * Import one vault file, rewrite every reference to it, then trash the original.
-	 * `folderId` is resolved once by the caller — this runs inside an already
-	 * switched-to target library.
-	 */
-	private async migrateSingleImage(file: TFile, folderId: string | undefined): Promise<boolean> {
-		try {
-			const result = await this.api.addFromPath({
-				path: this.getAbsolutePath(file.path),
-				name: file.basename,
-				folderId,
-			});
-			if (!result.success || !result.itemId) return false;
-
-			const item = await this.waitForImportedItem(result.itemId);
-			if (!item) return false;
-			const originalFilePath = await this.waitForImportedOriginal(item);
-			if (!originalFilePath) return false;
-
-			const references = this.findAllReferencesToFile(file);
-			await this.replaceAllReferences(references, item, originalFilePath);
-
-			// Trash only after every reference points at Eagle, so a failure
-			// midway leaves the vault copy in place rather than a broken link.
-			await this.app.fileManager.trashFile(file);
-			return true;
-		} catch (error) {
-			console.error('[CMDS Eagle] Failed to migrate:', file.path, error);
-			return false;
-		}
+		if (failed.length) console.warn('[CMDS Eagle] Skipped images or notes:', failed);
+		new Notice(`Relinked ${replaced}/${count} embeds. Vault originals kept.` +
+			(failed.length ? ` ${failed.length} file(s) need review. See console before retrying.` : ''), 10000);
 	}
 
 	private collectMigratableImages(scope: 'note' | 'vault'): TFile[] | null {
@@ -1790,105 +1893,68 @@ ${item.annotation ? `> | **Annotation** | ${item.annotation} |\n` : ''}${linkSec
 		return extensions.includes(file.extension.toLowerCase());
 	}
 
-	/**
-	 * Deleting an item in Eagle leaves the vault thumbnail behind and the
-	 * `eagle://` link dead. Nothing detects that on its own, so this reports it.
-	 */
-	/**
-	 * Report which of a note's Eagle references still resolve.
-	 *
-	 * Two independent failures are possible and the old check saw neither
-	 * reliably. A `file://` embed breaks when the FILE is gone — which is what
-	 * actually blanks the image, and it stays invisible until the window reloads
-	 * because Chromium serves the old bytes from memory. A deep link breaks when
-	 * the ITEM is gone. And because item lookups only ever hit the open library,
-	 * a note mixing two libraries used to report half its links as dead.
-	 */
+	/** A missing mount, a failed API call and an explicitly deleted item are distinct. */
 	private async verifyEagleLinks(): Promise<void> {
-		const activeFile = this.app.workspace.getActiveFile();
-		if (!activeFile) {
-			new Notice('No active file');
-			return;
-		}
-
-		const refs = parseEagleReferences(await this.app.vault.read(activeFile));
-		if (refs.length === 0) {
+		const note = this.app.workspace.getActiveFile();
+		if (!note) return;
+		const refs = parseEagleReferences(await this.app.vault.read(note));
+		if (!refs.length) {
 			new Notice('No Eagle links in this note');
 			return;
 		}
-
-		// A missing file is checked on disk, so it costs nothing and needs no switching.
-		const missingFiles: string[] = [];
+		const missing = new Set<string>();
+		const renamed = new Set<string>();
+		const unchecked = new Set<string>();
 		for (const ref of refs) {
-			if (!ref.filePath) continue;
-			try {
-				await fsp.stat(ref.filePath);
-			} catch {
-				missingFiles.push(ref.id);
+			if (!ref.filePath || !ref.libraryPath) continue;
+			ref.filePath = this.convertPathForCurrentPlatform(ref.filePath);
+			ref.libraryPath = this.convertPathForCurrentPlatform(ref.libraryPath);
+			if (await this.pathExists(ref.filePath)) continue;
+			const info = parseEagleInfoPath(ref.filePath);
+			if (!info || !(await this.pathExists(info.dir))) {
+				unchecked.add(ref.id);
+				continue;
 			}
+			const current = await this.currentEagleFile(info);
+			if (current && current.fileName !== info.fileName) renamed.add(ref.id);
+			else if (await this.readEagleItemFolder(info.dir)) missing.add(ref.id);
+			else unchecked.add(ref.id);
 		}
 
 		const active = await this.api.getActiveLibrary();
-		if (!active) {
-			new Notice('Eagle is not running — checked files on disk only');
-			this.reportVerification(refs, missingFiles, [], true);
-			return;
-		}
-
-		const grouped = groupReferencesByLibrary(refs);
-		const unknown = grouped.get('') ?? [];
-		const libraries = [...grouped.keys()].filter(Boolean);
-		if (!libraries.includes(normalizeLibraryPath(active.path))) {
-			libraries.unshift(normalizeLibraryPath(active.path));
-		}
-
 		const resolved = new Set<string>();
-		const deadItems: string[] = [];
-
-		for (const libraryPath of libraries) {
-			const opened = await this.withLibraryOpen(libraryPath, async () => {
-				// Items known to live here, plus any still-unplaced deep links.
-				const candidates = [...(grouped.get(libraryPath) ?? []), ...unknown.filter(r => !resolved.has(r.id))];
-				for (const ref of candidates) {
-					const item = await this.api.getItemInfo(ref.id);
-					if (item && !item.isDeleted) resolved.add(ref.id);
-				}
-				return true;
-			});
-			if (!opened) {
-				console.warn('[CMDS Eagle] Could not open library for verification:', libraryPath);
+		if (active) {
+			const grouped = groupReferencesByLibrary(refs);
+			const unknown = grouped.get('') ?? [];
+			const libraries = new Set([normalizeLibraryPath(active.path), ...grouped.keys()]);
+			for (const path of libraries) {
+				if (!path) continue;
+				const known = grouped.get(path) ?? [];
+				const candidates = [...known, ...unknown.filter(r => !resolved.has(r.id))];
+				if (!candidates.length) continue;
+				await this.withLibraryOpen(path, async () => {
+					for (const ref of candidates) {
+						const item = await this.api.getItemInfo(ref.id);
+						if (item && !item.isDeleted) resolved.add(ref.id);
+						else if (item?.isDeleted && ref.libraryPath) missing.add(ref.id);
+					}
+				});
 			}
 		}
-
 		for (const ref of refs) {
-			if (!resolved.has(ref.id)) deadItems.push(ref.id);
+			if (!resolved.has(ref.id)) unchecked.add(ref.id);
 		}
-
-		this.reportVerification(refs, missingFiles, deadItems, false);
-	}
-
-	private reportVerification(
-		refs: { id: string; filePath?: string }[],
-		missingFiles: string[],
-		deadItems: string[],
-		filesOnly: boolean
-	): void {
-		const broken = new Set([...missingFiles, ...deadItems]);
-		if (broken.size === 0) {
+		for (const id of missing) {
+			unchecked.delete(id);
+			renamed.delete(id);
+		}
+		if (!missing.size && !unchecked.size && !renamed.size) {
 			new Notice(`All ${refs.length} Eagle reference(s) resolve`);
 			return;
 		}
-
-		console.warn('[CMDS Eagle] Verification results', {
-			missingFiles,
-			deadItems,
-			note: 'A missing file blanks the image; the old one may still show until Obsidian reloads.',
-		});
-
-		const parts: string[] = [];
-		if (missingFiles.length > 0) parts.push(`${missingFiles.length} embedded file(s) missing on disk`);
-		if (!filesOnly && deadItems.length > 0) parts.push(`${deadItems.length} item(s) gone from Eagle`);
-		new Notice(`${broken.size} of ${refs.length} Eagle reference(s) broken — ${parts.join(', ')}. See console for ids.`, 10000);
+		console.warn('[CMDS Eagle] Verification', { missing, renamed, unchecked });
+		new Notice(`${refs.length} reference(s): ${missing.size} missing, ${renamed.size} renamed, ${unchecked.size} not fully verified. ` +
+			(active ? 'See console for IDs.' : 'Eagle is offline. Only files on disk were checked.'), 10000);
 	}
 
 	private async offerToReplaceOtherReferences(
@@ -1898,7 +1964,7 @@ ${item.annotation ? `> | **Annotation** | ${item.annotation} |\n` : ''}${linkSec
 	): Promise<void> {
 		const references = this.findAllReferencesToFile(originalFile);
 		
-		const filteredRefs: { notePath: string; positions: { line: number; ch: number; text: string }[] }[] = [];
+		const filteredRefs: { notePath: string; positions: { line: number; ch: number; at: number; text: string }[] }[] = [];
 		for (const ref of references) {
 			const filteredPositions = ref.positions.filter(pos => {
 				const activeFile = this.app.workspace.getActiveFile();
@@ -1920,23 +1986,40 @@ ${item.annotation ? `> | **Annotation** | ${item.annotation} |\n` : ''}${linkSec
 		const shouldReplace = await this.confirmReplaceReferences(totalCount, fileCount, originalFile.name);
 		if (!shouldReplace) return;
 
-		await this.replaceAllReferences(filteredRefs, item);
-		new Notice(`Replaced ${totalCount} references in ${fileCount} files`);
+		let replaced = 0;
+		for (const ref of filteredRefs) {
+			const note = this.app.vault.getAbstractFileByPath(ref.notePath);
+			if (!(note instanceof TFile)) continue;
+			const after = await this.buildEmbedForItem(item, ref.notePath, { includeCard: false });
+			try {
+				await this.app.vault.process(note, latest => {
+					const edits = ref.positions.map(pos => ({ at: pos.at, before: pos.text, after }));
+					const next = applyExactEdits(latest, edits);
+					if (next === null) throw new Error('Stale embed positions');
+					return next;
+				});
+				replaced += ref.positions.length;
+			} catch {
+				console.warn('[CMDS Eagle] Skipped note:', ref.notePath);
+			}
+		}
+		new Notice(`Replaced ${replaced}/${totalCount} references`);
 	}
 
-	private findAllReferencesToFile(targetFile: TFile): { notePath: string; positions: { line: number; ch: number; text: string }[] }[] {
-		const results: { notePath: string; positions: { line: number; ch: number; text: string }[] }[] = [];
+	private findAllReferencesToFile(targetFile: TFile): { notePath: string; positions: { line: number; ch: number; at: number; text: string }[] }[] {
+		const results: { notePath: string; positions: { line: number; ch: number; at: number; text: string }[] }[] = [];
 		const allFiles = this.app.vault.getMarkdownFiles();
 
 		for (const file of allFiles) {
 			const cache = this.app.metadataCache.getFileCache(file);
 			if (!cache?.embeds) continue;
 
-			const positions: { line: number; ch: number; text: string }[] = [];
+			const positions: { line: number; ch: number; at: number; text: string }[] = [];
 			for (const embed of cache.embeds) {
 				const linkedFile = this.app.metadataCache.getFirstLinkpathDest(embed.link, file.path);
 				if (linkedFile === targetFile) {
 					positions.push({
+						at: embed.position.start.offset,
 						line: embed.position.start.line,
 						ch: embed.position.start.col,
 						text: embed.original,
@@ -1970,45 +2053,6 @@ ${item.annotation ? `> | **Annotation** | ${item.annotation} |\n` : ''}${linkSec
 		});
 	}
 
-	private async replaceAllReferences(
-		references: { notePath: string; positions: { line: number; ch: number; text: string }[] }[],
-		item: EagleItem,
-		originalFilePath?: string
-	): Promise<void> {
-		for (const ref of references) {
-			const file = this.app.vault.getAbstractFileByPath(ref.notePath);
-			if (!(file instanceof TFile)) continue;
-
-			// The thumbnail path is relative to each note, so it is rebuilt per file.
-			// These replacements are inline, so the card is left out.
-			const newMarkdown = await this.buildEmbedForItem(item, ref.notePath, {
-				includeCard: false,
-				originalFilePath,
-			});
-
-			let content = await this.app.vault.read(file);
-
-			const sortedPositions = [...ref.positions].sort((a, b) => {
-				if (a.line !== b.line) return b.line - a.line;
-				return b.ch - a.ch;
-			});
-
-			for (const pos of sortedPositions) {
-				const lines = content.split('\n');
-				const line = lines[pos.line];
-				if (line) {
-					const index = line.indexOf(pos.text, pos.ch);
-					if (index !== -1) {
-						lines[pos.line] = line.substring(0, index) + newMarkdown + line.substring(index + pos.text.length);
-						content = lines.join('\n');
-					}
-				}
-			}
-
-			await this.app.vault.modify(file, content);
-		}
-	}
-
 	private async handleEagleLocalhostUrlPaste(url: string, editor: Editor): Promise<void> {
 		const itemId = parseEagleLocalhostUrl(url);
 		if (!itemId) {
@@ -2022,62 +2066,78 @@ ${item.annotation ? `> | **Annotation** | ${item.annotation} |\n` : ''}${linkSec
 			return;
 		}
 
-		const filePath = await this.getEagleItemFilePath(itemId, item.name, item.ext);
-		if (filePath) {
-			const fileUrl = this.pathToFileUrl(filePath);
-			const filename = `${item.name}.${item.ext}`;
-			const markdown = `![${filename}](${fileUrl})`;
-			editor.replaceSelection(markdown);
-			new Notice(`Embedded: ${filename}`);
-		} else {
-			new Notice('Could not get file path from Eagle');
-		}
+		// The same embed search and import produce, so "What goes into the note"
+		// governs every way an item gets into a note.
+		const notePath = this.app.workspace.getActiveFile()?.path ?? '';
+		editor.replaceSelection(await this.buildEmbedForItem(item, notePath));
+		new Notice(`Embedded: ${item.name}`);
 	}
 
-	private isEagleLibraryPath(text: string): boolean {
-		if (text.startsWith('![') || text.startsWith('](')) {
-			return false;
-		}
-		const normalizedText = text.replace(/\\/g, '/');
-		return normalizedText.includes('.library/images/') && normalizedText.includes('.info/');
-	}
-
+	/**
+	 * Links an item from a path inside its Eagle library folder: the preview path
+	 * Eagle's copy puts on the clipboard, or the original a drag out of Eagle hands
+	 * over. The folder is named after the item id, so the existing item is linked
+	 * with the same embed an import produces, and nothing is imported a second time.
+	 */
 	private async handleEagleLibraryPathPaste(path: string, editor: Editor): Promise<void> {
 		// pathToFileUrl expects a plain filesystem path, so strip any file:// scheme.
-		const normalizedPath = safeDecodeUri(path.replace(/\\/g, '/')).replace(/^file:\/\/+/, '/');
+		let normalizedPath = fileUrlToPath(path) ?? path.replace(/\\/g, '/');
+		// macOS hands dragged paths over decomposed (NFD). APFS resolves either
+		// form, and the composed one matches what the rest of the vault contains.
+		if (Platform.isMacOS) normalizedPath = normalizedPath.normalize('NFC');
 
-		// Eagle puts the *thumbnail* file path on the clipboard. The enclosing
-		// ".../<itemId>.info/" folder holds both the thumbnail and the original,
-		// and its name is the Eagle item id — use it to resolve the original asset.
-		const idMatch = normalizedPath.match(/\/([A-Za-z0-9]+)\.info\//);
-		if (idMatch) {
-			const item = await this.api.getItemInfo(idMatch[1]);
-			if (item) {
-				const folderPath = normalizedPath.substring(0, normalizedPath.lastIndexOf('/'));
-				const originalPath = `${folderPath}/${item.name}.${item.ext}`;
-				const filename = `${item.name}.${item.ext}`;
-				editor.replaceSelection(`![${filename}](${this.pathToFileUrl(originalPath)})`);
-				new Notice(`Embedded: ${filename}`);
-				return;
-			}
+		const info = parseEagleInfoPath(normalizedPath);
+		const item = info ? await this.api.getItemInfo(info.itemId) : null;
+		if (info && item) {
+			const pointsAtOriginal = !isThumbnailFileName(info.fileName) && info.fileName !== 'metadata.json';
+			const originalFilePath = pointsAtOriginal ? normalizedPath : `${info.dir}/${item.name}.${item.ext}`;
+			const notePath = this.app.workspace.getActiveFile()?.path ?? '';
+			editor.replaceSelection(await this.buildEmbedForItem(item, notePath, { originalFilePath }));
+			new Notice(`Embedded: ${item.name}`);
+			return;
 		}
 
-		// Fallback (Eagle unreachable / unexpected path): drop a "_thumbnail" suffix
-		// if present so we still prefer the original, otherwise embed verbatim.
-		const fallbackPath = normalizedPath.replace(/_thumbnail(\.[A-Za-z0-9]+)$/, '$1');
+		// Eagle cannot describe the item: it is not running, or another library is
+		// open. Embed a file from the folder directly.
+		const fallbackPath = (info && await this.drawableFileInItemFolder(info)) ?? normalizedPath;
 		const filename = fallbackPath.split('/').pop() || 'image';
 		editor.replaceSelection(`![${filename}](${this.pathToFileUrl(fallbackPath)})`);
 		new Notice(`Embedded: ${filename}`);
 	}
 
-	private async getEagleItemFilePath(itemId: string, name: string, ext: string): Promise<string | null> {
-		const thumbnailPath = await this.api.getThumbnailPath(itemId);
-		if (!thumbnailPath) return null;
+	/** The original when an `<img>` can draw it, otherwise Eagle's preview. */
+	private async drawableFileInItemFolder(info: EagleInfoPath): Promise<string | null> {
+		const folder = await this.readEagleItemFolder(info.dir);
+		if (!folder) return null;
 
-		const decodedPath = safeDecodeUri(thumbnailPath);
-		const folderPath = decodedPath.substring(0, decodedPath.lastIndexOf('/'));
-		const originalFileName = `${name}.${ext}`;
-		return `${folderPath}/${originalFileName}`;
+		const { metadata, entries } = folder;
+		if (isBrowserRenderableImage(metadata.ext)) {
+			const original = currentFileNameFor(`${metadata.name}.${metadata.ext}`, metadata, entries);
+			if (original) return `${info.dir}/${original}`;
+		}
+		const preview = currentFileNameFor(`${metadata.name}_thumbnail.png`, metadata, entries);
+		return preview ? `${info.dir}/${preview}` : null;
+	}
+
+	/**
+	 * An item folder's metadata.json and file names, read straight from disk so it
+	 * works without Eagle running. Null when the folder is unreadable.
+	 */
+	private async readEagleItemFolder(dir: string): Promise<{ metadata: EagleItemMetadata; entries: string[] } | null> {
+		try {
+			const [raw, entries] = await Promise.all([
+				fsp.readFile(`${dir}/metadata.json`, 'utf8'),
+				fsp.readdir(dir),
+			]);
+			const parsed = JSON.parse(raw) as Partial<EagleItemMetadata>;
+			if (typeof parsed.name !== 'string' || typeof parsed.ext !== 'string') return null;
+			return {
+				metadata: { name: parsed.name, ext: parsed.ext, isDeleted: parsed.isDeleted === true },
+				entries,
+			};
+		} catch {
+			return null;
+		}
 	}
 
 	// ── Excalidraw integration ──────────────────────────────────────────────
@@ -2129,18 +2189,35 @@ ${item.annotation ? `> | **Annotation** | ${item.annotation} |\n` : ''}${linkSec
 			return;
 		}
 
-		const images = Array.from(dt.files).filter((f) => f.type.startsWith('image/'));
-		if (images.length > 0) {
+		// A file dragged out of Eagle is already in the library: add the existing
+		// item, as a pasted reference would, rather than importing a duplicate.
+		const eaglePaths: string[] = [];
+		const images: File[] = [];
+		for (const file of Array.from(dt.files)) {
+			const path = droppedFilePath(file);
+			if (isEagleLibraryPath(path)) eaglePaths.push(path);
+			else if (file.type.startsWith('image/')) images.push(file);
+		}
+		if (eaglePaths.length > 0 || images.length > 0) {
 			evt.preventDefault();
 			evt.stopImmediatePropagation();
-			void this.addImageFilesToCanvas(view, images);
+			void this.addFilesToCanvas(view, eaglePaths, images);
 			return;
 		}
 		// Neither an Eagle reference nor an image — let Excalidraw handle it natively.
 	}
 
+	private async addFilesToCanvas(view: ExcalidrawViewLike, eaglePaths: string[], images: File[]): Promise<void> {
+		for (const path of eaglePaths) {
+			await this.addEagleRefToCanvas(view, path);
+		}
+		if (images.length > 0) {
+			await this.addImageFilesToCanvas(view, images);
+		}
+	}
+
 	private isEagleReference(text: string): boolean {
-		return !!text && (isEagleLocalhostUrl(text) || this.isEagleLibraryPath(text));
+		return !!text && (isEagleLocalhostUrl(text) || isEagleLibraryPath(text));
 	}
 
 	private async resolveEagleItemFromReference(text: string): Promise<EagleItem | null> {
@@ -2385,11 +2462,21 @@ ${item.annotation ? `> | **Annotation** | ${item.annotation} |\n` : ''}${linkSec
 			: null;
 
 		let fileUrl: string | null = null;
-		if (modeUsesOriginalFile(mode)) {
+		let fileUrlIsPreview = false;
+		if (modeUsesOriginalFile(mode) && isBrowserRenderableImage(item.ext)) {
 			const filePath = options?.originalFilePath ?? await this.api.getOriginalFilePath(item);
 			fileUrl = filePath ? this.pathToFileUrl(filePath) : null;
 			if (!fileUrl) {
 				new Notice(`Could not resolve the original file for "${item.name}" — inserted a deep link instead`);
+			}
+		} else if (modeUsesOriginalFile(mode)) {
+			// An image embed of a PDF or a video renders as a broken image, so show
+			// the preview Eagle generated for it, linked to the item.
+			const previewPath = await this.eaglePreviewPath(item);
+			fileUrl = previewPath ? this.pathToFileUrl(previewPath) : null;
+			fileUrlIsPreview = fileUrl !== null;
+			if (!fileUrl) {
+				new Notice(`Eagle has no preview image for "${item.name}" — inserted a deep link instead`);
 			}
 		}
 
@@ -2407,12 +2494,25 @@ ${item.annotation ? `> | **Annotation** | ${item.annotation} |\n` : ''}${linkSec
 				mode,
 				thumbnailRelativePath,
 				fileUrl,
+				fileUrlIsPreview,
 				hiddenTagPrefixes: this.settings.cardHiddenTagPrefixes,
 				normalizeTag: (tag: string) => this.normalizeTag(tag),
 				cloudUrl: this.api.getCloudUrl(item),
 				includeCard: options?.includeCard,
 			}
 		);
+	}
+
+	/**
+	 * Eagle's PNG preview of an item, for a file an `<img>` cannot draw. Null when
+	 * Eagle generated none (it then reports the original) or it is not ready yet.
+	 */
+	private async eaglePreviewPath(item: EagleItem): Promise<string | null> {
+		const source = await pollThumbnailPath(item.id, {
+			timeoutMs: this.settings.thumbnailPollTimeoutMs,
+			getThumbnailPath: (id: string) => this.api.getThumbnailPath(id),
+		});
+		return source && isBrowserRenderableImage(extensionOf(source)) ? source : null;
 	}
 
 	/**
@@ -2427,6 +2527,12 @@ ${item.annotation ? `> | **Annotation** | ${item.annotation} |\n` : ''}${linkSec
 		});
 		if (!source) {
 			new Notice(`Eagle thumbnail not ready for "${item.name}" — inserted a deep link instead`);
+			return null;
+		}
+		// With no preview, Eagle reports the original. Copying a PDF into the vault
+		// as the "thumbnail" would embed a broken image.
+		if (!isBrowserRenderableImage(extensionOf(source))) {
+			new Notice(`Eagle has no preview image for "${item.name}" — inserted a deep link instead`);
 			return null;
 		}
 
@@ -2496,29 +2602,8 @@ ${item.annotation ? `> | **Annotation** | ${item.annotation} |\n` : ''}${linkSec
 		return `${vaultPath}/${relativePath}`;
 	}
 
-	private allFilesAreImages(files: FileList): boolean {
-		if (!files || files.length === 0) return false;
-		
-		const imageTypes = [
-			'image/jpeg',
-			'image/jpg',
-			'image/png',
-			'image/gif',
-			'image/webp',
-			'image/bmp',
-			'image/svg+xml',
-			'image/tiff',
-			'image/heic',
-			'image/heif',
-			'image/avif',
-		];
-		
-		for (const file of Array.from(files)) {
-			if (!imageTypes.includes(file.type)) {
-				return false;
-			}
-		}
-		return true;
+	private isImageFile(file: File): boolean {
+		return CAPTURABLE_IMAGE_TYPES.has(file.type);
 	}
 
 	private async pathExists(absolutePath: string): Promise<boolean> {
@@ -2540,8 +2625,7 @@ ${item.annotation ? `> | **Annotation** | ${item.annotation} |\n` : ''}${linkSec
 		const content = await this.app.vault.read(file);
 		const fileUrlRegex = /!\[([^\]]*)\]\((file:\/\/[^)]+)\)/g;
 
-		let newContent = content;
-		let converted = 0;
+		const edits: NoteEdit[] = [];
 		let skipped = 0;
 		let match;
 
@@ -2562,14 +2646,21 @@ ${item.annotation ? `> | **Annotation** | ${item.annotation} |\n` : ''}${linkSec
 				continue;
 			}
 
-			newContent = newContent.replace(originalUrl, pathToFileUrl(convertedPath));
-			converted++;
+			edits.push({ at: match.index, before: match[0], after: `![${match[1]}](${pathToFileUrl(convertedPath)})` });
 		}
-
-		if (converted > 0) {
-			await this.app.vault.modify(file, newContent);
+		if (edits.length) {
+			try {
+				await this.app.vault.process(file, latest => {
+					const next = applyUploadedEdits(content, latest, edits);
+					if (next === null) throw new Error('Note changed');
+					return next;
+				});
+			} catch {
+				new Notice('Could not safely update the note. Check it before retrying.');
+				return { converted: 0, skipped: skipped + edits.length };
+			}
 		}
-		return { converted, skipped };
+		return { converted: edits.length, skipped };
 	}
 
 	private async convertCrossPlatformPaths(): Promise<void> {
@@ -2599,7 +2690,7 @@ ${item.annotation ? `> | **Annotation** | ${item.annotation} |\n` : ''}${linkSec
 		if (converted > 0) {
 			new Notice(`Auto-converted ${converted} cross-platform paths`);
 		} else if (skipped > 0) {
-			console.log(`[CMDS Eagle] Left ${skipped} path(s) unchanged — library not mounted`);
+			console.debug(`[CMDS Eagle] Left ${skipped} path(s) unchanged — library not mounted`);
 		}
 	}
 
@@ -2632,7 +2723,7 @@ ${item.annotation ? `> | **Annotation** | ${item.annotation} |\n` : ''}${linkSec
 
 		const view = this.app.workspace.getActiveViewOfType(MarkdownView);
 		if (!view) {
-			new Notice('No active markdown view');
+			new Notice('No active Markdown view');
 			return;
 		}
 
@@ -2650,7 +2741,7 @@ ${item.annotation ? `> | **Annotation** | ${item.annotation} |\n` : ''}${linkSec
 
 		const convertedCount = this.convertRenderedImages(view);
 		if (convertedCount > 0) {
-			console.log(`[CMDS Eagle] Auto render-only: converted ${convertedCount} paths`);
+			console.debug(`[CMDS Eagle] Auto render-only: converted ${convertedCount} paths`);
 		}
 	}
 
@@ -2670,15 +2761,16 @@ ${item.annotation ? `> | **Annotation** | ${item.annotation} |\n` : ''}${linkSec
 		const content = await this.app.vault.read(activeFile);
 		const providerName = this.getActiveCloudProviderName();
 		
-		const imageMatches: { full: string; alt: string; url: string; filePath?: string }[] = [];
+		const imageMatches: { at: number; full: string; alt: string; url: string; filePath?: string }[] = [];
 		
 		const fileUrlRegex = /!\[([^\]]*)\]\((file:\/\/[^)]+)\)/gi;
 		let match;
 		while ((match = fileUrlRegex.exec(content)) !== null) {
 			const url = match[2];
-			const filePath = decodeURIComponent(url.replace('file://', ''));
+			const filePath = fileUrlToPath(url);
+			if (!filePath) continue;
 			imageMatches.push({
-				full: match[0],
+				at: match.index, full: match[0],
 				alt: match[1],
 				url: url,
 				filePath: filePath,
@@ -2693,7 +2785,7 @@ ${item.annotation ? `> | **Annotation** | ${item.annotation} |\n` : ''}${linkSec
 				const filePath = await this.api.getOriginalFilePath(item);
 				if (filePath) {
 					imageMatches.push({
-						full: match[0],
+						at: match.index, full: match[0],
 						alt: match[1],
 						url: match[2],
 						filePath: filePath,
@@ -2705,9 +2797,11 @@ ${item.annotation ? `> | **Annotation** | ${item.annotation} |\n` : ''}${linkSec
 		const localImageRegex = /!\[([^\]]*)\]\((?!https?:\/\/|file:\/\/)([^)]+\.(jpg|jpeg|png|gif|webp|bmp|svg|tiff|tif|heic|heif|avif|ico|mp4|mov))\)/gi;
 		while ((match = localImageRegex.exec(content)) !== null) {
 			const relativePath = match[2];
-			const absolutePath = this.getAbsolutePath(relativePath);
+			const target = this.app.metadataCache.getFirstLinkpathDest(safeDecodeUri(relativePath), activeFile.path);
+			if (!target) continue;
+			const absolutePath = this.getAbsolutePath(target.path);
 			imageMatches.push({
-				full: match[0],
+				at: match.index, full: match[0],
 				alt: match[1],
 				url: relativePath,
 				filePath: absolutePath,
@@ -2721,8 +2815,7 @@ ${item.annotation ? `> | **Annotation** | ${item.annotation} |\n` : ''}${linkSec
 
 		new Notice(`Found ${imageMatches.length} images. Uploading to ${providerName}...`);
 
-		let uploaded = 0;
-		let newContent = content;
+		const edits: NoteEdit[] = [];
 
 		for (const img of imageMatches) {
 			if (!img.filePath) continue;
@@ -2738,18 +2831,25 @@ ${item.annotation ? `> | **Annotation** | ${item.annotation} |\n` : ''}${linkSec
 			try {
 				const result = await provider.upload(img.filePath, filename, mimeType);
 				if (result.success && result.publicUrl) {
-					newContent = newContent.replace(img.url, result.publicUrl);
-					uploaded++;
+					edits.push({ at: img.at, before: img.full, after: `![${img.alt}](${result.publicUrl})` });
 				}
 			} catch (error) {
 				console.error(`Failed to upload ${filename}:`, error);
 			}
 		}
 
-		if (newContent !== content) {
-			await this.app.vault.modify(activeFile, newContent);
+		if (edits.length) {
+			try {
+				await this.app.vault.process(activeFile, latest => {
+					const next = applyUploadedEdits(content, latest, edits);
+					if (next === null) throw new Error('Note changed');
+					return next;
+				});
+			} catch {
+				new UploadRecoveryModal(this.app, edits.map(edit => edit.after)).open();
+				return;
+			}
 		}
-
-		new Notice(`Uploaded ${uploaded}/${imageMatches.length} images to ${providerName}`);
+		new Notice(`Uploaded ${edits.length}/${imageMatches.length} images to ${providerName}`);
 	}
 }

@@ -342,22 +342,19 @@ export class EagleApiService {
 	async getOriginalFilePath(item: EagleItem): Promise<string | null> {
 		const thumbnailPath = await this.getThumbnailPath(item.id);
 		if (thumbnailPath) {
-			console.log('[CMDS Eagle] thumbnailPath:', thumbnailPath);
 			const decodedPath = this.safeDecodeUri(thumbnailPath);
 			const folderPath = decodedPath.substring(0, decodedPath.lastIndexOf('/'));
 			const originalPath = `${folderPath}/${item.name}.${item.ext}`;
-			console.log('[CMDS Eagle] originalPath:', originalPath);
 			return originalPath;
 		}
 
 		const libraryPath = await this.getLibraryPath();
 		if (libraryPath && typeof libraryPath === 'string') {
 			const originalPath = `${libraryPath}/images/${item.id}.info/${item.name}.${item.ext}`;
-			console.log('[CMDS Eagle] originalPath (from library):', originalPath);
 			return originalPath;
 		}
 
-		console.log('[CMDS Eagle] Could not get file path for item:', item.id);
+		console.debug('[CMDS Eagle] Could not get file path for item:', item.id);
 		return null;
 	}
 
