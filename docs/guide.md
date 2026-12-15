@@ -1,6 +1,13 @@
 # CMDS Eagle user guide
 Connect a visual asset library to your notes without confusing the original, the preview, and the published copy.
 
+## Development preview (not included in 1.9.0)
+
+- **Check Eagle asset health across the vault** scans Markdown on demand and reports one row per note and item ID. Only open or registered libraries are checked. Offline volumes, unknown libraries and deep links without file paths are unverified. This checks original paths, not every thumbnail or the deletion status of every item. Filter by status, note or ID, then click a result to open the note. Closing the window stops the scan.
+- **Find Eagle image backlinks** starts with the item on the cursor line when possible. Choose any ID from this note to see other Markdown notes referencing it. Neither scan writes notes, switches libraries or persists an index.
+- **Route captures from this note folder to Eagle** binds the current folder to an existing folder in the open Eagle library. Applies to new pasted or dropped images imported into Eagle. The target library is chosen first. The closest matching ancestor wins; a vault-root rule applies everywhere. Asking for a folder each time overrides the rule. A missing destination stops capture. Remove rules under **Smart capture**.
+- **Portable preview with desktop original** is an optional link mode. New embeds save previews in `portable/` under the thumbnail folder. Sync it with your notes. Desktop rendering prefers a unique, displayable original in open or registered libraries and keeps the preview if unavailable or ambiguous. Absolute library paths are not added to the Markdown.
+
 ## Status and prerequisites
 This guide covers **1.9.0**. Community listing does not imply manual review by Obsidian staff.
 - Obsidian **desktop 1.6.6+** on a machine that can run Eagle; no mobile plugin support.

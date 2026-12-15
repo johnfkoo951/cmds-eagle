@@ -250,3 +250,22 @@
 .cmds-eagle-missing-note {
 	color: var(--text-error);
 }
+
+.cmds-eagle-browser-controls,
+.cmds-eagle-browser-results {
+	display: flex;
+	gap: var(--size-4-2);
+	margin-bottom: var(--size-4-3);
+}
+.cmds-eagle-browser-controls input { flex: 1; min-width: 0; }
+.cmds-eagle-browser-results { flex-direction: column; max-height: 45vh; overflow-y: auto; }
+.cmds-eagle-browser-results button.cmds-eagle-browser-row {
+	height: auto;
+	padding: var(--size-4-2);
+	align-items: flex-start;
+	flex-direction: column;
+	text-align: left;
+	white-space: normal;
+	overflow-wrap: anywhere;
+}
+.cmds-eagle-browser-row small { color: var(--text-muted); }

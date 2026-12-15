@@ -294,3 +294,11 @@ test('the cloud segment is omitted when the item has no cloud copy', () => {
 		assert.equal(card.split('\n').length, 1);
 	}
 });
+
+test('portable original stores only the synced preview and Eagle ID, never an absolute path', () => {
+	const mode = 'portable-original';
+	assert.ok(modeNeedsThumbnail(mode));
+	assert.equal(modeUsesOriginalFile(mode), false);
+	assert.equal(buildCanonicalEmbed(HERO_SHOT, { ...DEFAULT_OPTIONS, mode, thumbnailRelativePath: '../assets/portable/KXYZ01.png' }),
+		'[![hero shot](../assets/portable/KXYZ01.png)](eagle://item/KXYZ01)');
+});

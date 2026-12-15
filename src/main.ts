@@ -10,6 +10,8 @@ import {
 	Platform,
 } from 'obsidian';
 import { userInfo } from 'os';
+import { AssetBrowser } from './asset-browser';
+import { captureFolder, classifyFile, portableItemId, sourceForAssetScan, type AssetStatus } from './asset-tools';
 import {
 	CMDSPACEEagleSettings,
 	DEFAULT_SETTINGS,
@@ -23,6 +25,7 @@ import {
 } from './types';
 import {
 	flattenFolders,
+	type EagleReference,
 	libraryNameFromPath,
 	libraryProfileFor,
 	normalizeLibraryPath,
@@ -132,6 +135,8 @@ export default class CMDSPACELinkEagle extends Plugin {
 	api: EagleApiService;
 	private lastModifiedFile: string | null = null;
 	private attachedExcalidrawContainers = new WeakSet<HTMLElement>();
+	private portableSeen = new WeakMap<HTMLImageElement, string>();
+	private openRoot?: { at: number; result: Promise<string | null> };
 	private renameLookups = new Map<string, { at: number; result: Promise<{ fileName: string; name: string } | null> }>();
 
 	async onload(): Promise<void> {
@@ -229,6 +234,36 @@ export default class CMDSPACELinkEagle extends Plugin {
 		});
 
 
+
+		this.addCommand({
+			id: 'asset-health', name: 'Check Eagle asset health across the vault',
+			callback: async () => {
+				const roots = this.settings.libraries.map(lib => lib.path);
+				const active = await this.api.getLibraryPath();
+				if (active) roots.push(active);
+				const known = new Set(roots.map(path => this.libraryKey(path)));
+				new AssetBrowser(this.app, ref => this.inspectAsset(ref, known)).open();
+			},
+		});
+		this.addCommand({
+			id: 'asset-backlinks', name: 'Find Eagle image backlinks',
+			editorCallback: (editor: Editor, view: MarkdownView) => {
+				if (!view.file) return;
+				const refs = parseEagleReferences(sourceForAssetScan(editor.getValue()));
+				if (!refs.length) {
+					new Notice('No Eagle references in this note');
+					return;
+				}
+				const cursorId = parseEagleReferences(editor.getLine(editor.getCursor().line))[0]?.id;
+				const ids = refs.map(ref => ref.id);
+				if (cursorId && ids.includes(cursorId)) ids.unshift(...ids.splice(ids.indexOf(cursorId), 1));
+				new AssetBrowser(this.app, () => Promise.resolve('unverified'), { ids, note: view.file.path }).open();
+			},
+		});
+		this.addCommand({
+			id: 'set-capture-rule', name: 'Route captures from this note folder to Eagle',
+			callback: () => this.addCaptureRule(),
+		});
 
 		this.registerEvent(
 			this.app.workspace.on('editor-paste', (evt: ClipboardEvent, editor: Editor) => {
@@ -418,7 +453,7 @@ export default class CMDSPACELinkEagle extends Plugin {
 	 * So the dismissal path must yield a tick before reporting "cancelled",
 	 * otherwise it fires first and cancels every successful selection.
 	 */
-	private promptForFolder(folders: FlatEagleFolder[], title?: string): Promise<FolderChoice | null> {
+	private promptForFolder(folders: FlatEagleFolder[], title?: string, existingOnly = false): Promise<FolderChoice | null> {
 		return new Promise(resolve => {
 			let settled = false;
 			const settle = (choice: FolderChoice | null): void => {
@@ -426,7 +461,7 @@ export default class CMDSPACELinkEagle extends Plugin {
 				settled = true;
 				resolve(choice);
 			};
-			const modal = new EagleFolderModal(this.app, folders, choice => settle(choice), { title });
+			const modal = new EagleFolderModal(this.app, folders, choice => settle(choice), { title, allowCreate: !existingOnly, allowRoot: !existingOnly });
 			modal.onClosed = () => window.setTimeout(() => settle(null), 0);
 			modal.open();
 		});
@@ -461,12 +496,38 @@ export default class CMDSPACELinkEagle extends Plugin {
 		return created.id;
 	}
 
+	async addCaptureRule(): Promise<void> {
+		const note = this.app.workspace.getActiveFile();
+		if (!note?.parent || note.extension !== 'md') {
+			new Notice('Open a Markdown note first');
+			return;
+		}
+		const vaultFolder = note.parent.path;
+		const active = await this.api.getActiveLibrary();
+		if (!active) {
+			new Notice('Open the destination library in Eagle first');
+			return;
+		}
+		const folders = await this.getFlatFolders();
+		if (!folders.length) {
+			new Notice('No folders available in the open library');
+			return;
+		}
+		const picked = await this.promptForFolder(folders, `${vaultFolder} → ${active.name}`, true);
+		if (!picked?.folderId) return;
+		const library = normalizeLibraryPath(active.path);
+		const previous = this.settings.captureRules.filter(rule => rule.vaultFolder !== vaultFolder || rule.library !== library);
+		this.settings.captureRules = [...previous, { vaultFolder, library, folderId: picked.folderId, folderName: picked.folderPath }];
+		await this.saveSettings();
+		new Notice(`${vaultFolder} → ${active.name} / ${picked.folderPath}`);
+	}
+
 	/**
 	 * Run an import against the configured target library, switching Eagle if
 	 * needed and switching back afterwards. Returns null when the user cancels a
 	 * prompt or the target could not be reached.
 	 */
-	private async runInTargetLibrary<T>(fn: (folderId: string | undefined) => Promise<T>): Promise<T | null> {
+	private async runInTargetLibrary<T>(fn: (folderId: string | undefined) => Promise<T>, captureNote?: string): Promise<T | null> {
 		const active = await this.api.getActiveLibrary();
 		if (!active) {
 			new Notice('Eagle is not running');
@@ -499,10 +560,19 @@ export default class CMDSPACELinkEagle extends Plugin {
 		try {
 			// 3. Decide the folder, inside the library that is now open.
 			let folderId: string | undefined;
+			const routed = captureNote && captureFolder(captureNote, targetPath, this.settings.captureRules);
 			if (this.settings.folderTargetMode === 'ask') {
 				const choice = await this.promptForFolder(await this.getFlatFolders(), 'Import into Eagle folder…');
 				if (!choice) return null;
 				folderId = await this.materializeFolderChoice(choice);
+			} else if (routed) {
+				const folders = await this.getFlatFolders();
+				const now = await this.api.getActiveLibrary();
+				if (!now || normalizeLibraryPath(now.path) !== normalizeLibraryPath(targetPath) || !folders.some(folder => folder.id === routed)) {
+					new Notice('Capture destination unavailable. Check the rule and library before retrying.');
+					return null;
+				}
+				folderId = routed;
 			} else if (this.settings.folderTargetMode === 'library-default') {
 				const profile = await this.profileForActiveLibrary();
 				folderId = profile ? await this.resolveFolderForProfile(profile) : undefined;
@@ -623,6 +693,7 @@ export default class CMDSPACELinkEagle extends Plugin {
 	private forgetLibraryProfile(libraryPath: string): void {
 		const target = normalizeLibraryPath(libraryPath);
 		this.settings.libraries = removeLibraryProfile(this.settings.libraries, target);
+		this.settings.captureRules = this.settings.captureRules.filter(rule => rule.library !== target);
 		this.missingLibraries = this.missingLibraries.filter(path => path !== target);
 		if (normalizeLibraryPath(this.settings.defaultLibraryPath) === target) {
 			this.settings.defaultLibraryPath = '';
@@ -1279,7 +1350,45 @@ ${item.annotation ? `> | **Annotation** | ${item.annotation} |\n` : ''}${linkSec
 		if (this.settings.enableCrossPlatform && this.settings.crossPlatformConversionMode === 'render-only') {
 			this.convertImageSrcForRendering(img);
 		}
+		const src = img.getAttribute('src');
+		if (src?.includes('/portable/')) {
+			const path = extractPathFromImageSrc(src);
+			const root = this.getAbsolutePath(this.settings.vaultThumbnailDir.replace(/^\/+|\/+$/g, ''));
+			const id = path && portableItemId(path, root);
+			if (id) {
+				if (this.portableSeen.get(img) !== src) {
+					this.portableSeen.set(img, src);
+					void this.displayPortableOriginal(img, src, id);
+				}
+				return;
+			}
+		}
 		this.followEagleRename(img);
+	}
+
+	/** The saved URL is always the vault preview. Only the live DOM is upgraded. */
+	private async displayPortableOriginal(img: HTMLImageElement, fallback: string, id: string): Promise<void> {
+		if (!this.openRoot || Date.now() - this.openRoot.at > RENAME_LOOKUP_TTL_MS) {
+			this.openRoot = { at: Date.now(), result: this.api.getLibraryPath() };
+		}
+		const active = await this.openRoot.result;
+		const roots = new Set(this.settings.libraries.map(lib => this.libraryKey(lib.path)));
+		if (active) roots.add(this.libraryKey(active));
+		let original: string | undefined;
+		for (const root of roots) {
+			if (img.getAttribute('src') !== fallback) return;
+			const dir = `${root}/images/${id}.info`;
+			const found = await this.currentEagleFile({ itemId: id, dir, fileName: 'original' });
+			if (!found || !isBrowserRenderableImage(extensionOf(found.fileName))) continue;
+			if (original) return; // Multiple mounted copies: never guess which library owns it.
+			original = `${dir}/${found.fileName}`;
+		}
+		if (!original || img.getAttribute('src') !== fallback) return;
+		const src = pathToResourceUrl(original, Platform.resourcePathPrefix);
+		img.addEventListener('error', () => {
+			if (img.getAttribute('src') === src) img.setAttribute('src', fallback);
+		}, { once: true });
+		img.setAttribute('src', src);
 	}
 
 	/**
@@ -1893,6 +2002,29 @@ ${item.annotation ? `> | **Annotation** | ${item.annotation} |\n` : ''}${linkSec
 		return extensions.includes(file.extension.toLowerCase());
 	}
 
+	private libraryKey(path: string): string {
+		return normalizeLibraryPath(this.convertPathForCurrentPlatform(path)).replace(/\\/g, '/').normalize('NFC');
+	}
+
+	/** Only inspect a known library. Permission errors and offline mounts are not deletions. */
+	private async inspectAsset(ref: EagleReference, known: Set<string>): Promise<AssetStatus> {
+		if (!ref.filePath || !ref.libraryPath || !known.has(this.libraryKey(ref.libraryPath))) return 'unverified';
+		const path = this.convertPathForCurrentPlatform(ref.filePath);
+		const info = parseEagleInfoPath(path);
+		if (!info || info.itemId !== ref.id || info.fileName === '..' || info.fileName === '.') return 'unverified';
+		try {
+			if ((await fsp.stat(path)).isFile()) return 'available';
+			return 'unverified';
+		} catch (error) {
+			if ((error as { code?: string }).code !== 'ENOENT') return 'unverified';
+		}
+		const root = this.convertPathForCurrentPlatform(ref.libraryPath);
+		const libraryOnline = await this.pathExists(`${root}/images`);
+		const current = libraryOnline ? await this.currentEagleFile(info) : null;
+		const replacement = !!current && current.fileName !== info.fileName && await this.pathExists(`${info.dir}/${current.fileName}`);
+		return classifyFile({ exists: false, libraryOnline, replacement });
+	}
+
 	/** A missing mount, a failed API call and an explicitly deleted item are distinct. */
 	private async verifyEagleLinks(): Promise<void> {
 		const note = this.app.workspace.getActiveFile();
@@ -2433,7 +2565,7 @@ ${item.annotation ? `> | **Annotation** | ${item.annotation} |\n` : ''}${linkSec
 			}
 
 			return this.buildEmbedForItem(item, notePath, { originalFilePath });
-		});
+		}, notePath);
 
 		if (markdown === null) {
 			throw new Error(`Import cancelled (staged copy kept at ${temp.vaultPath})`);
@@ -2538,7 +2670,9 @@ ${item.annotation ? `> | **Annotation** | ${item.annotation} |\n` : ''}${linkSec
 
 		const asset = await copyThumbnailToVault(this.app.vault, source, {
 			itemId: item.id,
-			assetsDir: this.settings.vaultThumbnailDir,
+			assetsDir: this.settings.linkMode === 'portable-original'
+				? `${this.settings.vaultThumbnailDir.replace(/\/+$/, '')}/portable`
+				: this.settings.vaultThumbnailDir,
 			maxKB: this.settings.thumbnailMaxKB,
 		});
 		if (!asset) {

@@ -1,3 +1,4 @@
+import type { CaptureRule } from './asset-tools';
 export interface EagleApiResponse<T> {
 	status: 'success' | 'error';
 	data?: T;
@@ -101,6 +102,7 @@ export type ImagePasteBehavior = 'eagle' | 'local' | 'cloud' | 'ask';
  * | `cmds-eagle-photo-link` | original image linked to its `eagle://` item | registered desktops |
  */
 export type LinkMode =
+	| 'portable-original'
 	| 'photo-info'
 	| 'photo-only'
 	| 'link-only'
@@ -335,6 +337,7 @@ export interface CMDSPACEEagleSettings {
 	 */
 	pruneMissingLibrariesOnScan: boolean;
 	folderTargetMode: FolderTargetMode;
+	captureRules: CaptureRule[];
 }
 
 export const DEFAULT_SETTINGS: CMDSPACEEagleSettings = {
@@ -422,6 +425,7 @@ export const DEFAULT_SETTINGS: CMDSPACEEagleSettings = {
 	librarySwitchTimeoutMs: 15000,
 	pruneMissingLibrariesOnScan: false,
 	folderTargetMode: 'library-default',
+	captureRules: [],
 	enableCrossPlatform: false,
 	autoConvertCrossPlatformPaths: false,
 	// Rewriting the note itself makes two machines take turns editing the same
