@@ -48,4 +48,4 @@ jobs:
             manifest.json
             styles.css
           generate_release_notes: true
-          fail_on_missing: true
+          fail_on_unmatched_files: true
