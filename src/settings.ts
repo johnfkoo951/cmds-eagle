@@ -22,6 +22,7 @@ import { normalizeLibraryPath } from './eagle-library';
 
 // Shown under the mode dropdown so the trade-off is visible at the point of choice.
 const LINK_MODE_DESCRIPTIONS: Record<LinkMode, string> = {
+	'portable-original': 'Saves a linked thumbnail for offline reading and displays the original image on connected desktops when available.',
 	'photo-info': 'Thumbnail linked to Eagle, plus one line of metadata. Renders on every device.',
 	'photo-only': 'Thumbnail linked to Eagle, nothing else. Renders on every device.',
 	'link-only': 'Shows only the item name as an eagle:// hyperlink. Opens that item in Eagle without copying a file into the vault.',
@@ -209,6 +210,24 @@ export class CMDSPACEEagleSettingTab extends PluginSettingTab {
 					}));
 		}
 
+		new Setting(containerEl).setName('Smart capture').setHeading();
+		new Setting(containerEl)
+			.setName('Route captures from the current note folder')
+			.setDesc('Applies to pasted or dropped images in this folder and its subfolders. The closest matching folder wins within the target library. Ask every time still takes priority.')
+			.addButton(button => button.setButtonText('Choose destination').onClick(async () => {
+				await this.plugin.addCaptureRule();
+				this.display();
+			}));
+		for (const rule of this.plugin.settings.captureRules) {
+			new Setting(containerEl).setName(rule.vaultFolder || '/')
+				.setDesc(`${rule.library} → ${rule.folderName || rule.folderId}`)
+				.addButton(button => button.setButtonText('Remove').onClick(async () => {
+					this.plugin.settings.captureRules = this.plugin.settings.captureRules.filter(r => r !== rule);
+					await this.plugin.saveSettings();
+					this.display();
+				}));
+		}
+		new Setting(containerEl).setName('Registered libraries').setHeading();
 		for (const profile of this.plugin.settings.libraries) {
 			const isMissing = this.plugin.missingLibraries.includes(
 				normalizeLibraryPath(profile.path)
@@ -281,6 +300,7 @@ export class CMDSPACEEagleSettingTab extends PluginSettingTab {
 			.setName('What goes into the note')
 			.setDesc(LINK_MODE_DESCRIPTIONS[this.plugin.settings.linkMode])
 			.addDropdown(dropdown => dropdown
+				.addOption('portable-original', 'Portable preview with desktop original')
 				.addOption('photo-info', 'Photo + info — portable thumbnail')
 				.addOption('photo-only', 'Photo only — portable thumbnail')
 				.addOption('cmds-eagle', 'Original photo + info — registered desktops')

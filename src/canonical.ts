@@ -52,7 +52,7 @@ const MODES_WITH_CARD: ReadonlySet<LinkMode> = new Set<LinkMode>(['photo-info', 
 
 /** Only the photo modes put a copy of the thumbnail in the vault. */
 export function modeNeedsThumbnail(mode: LinkMode): boolean {
-	return mode === 'photo-info' || mode === 'photo-only';
+	return mode === 'photo-info' || mode === 'photo-only' || mode === 'portable-original';
 }
 
 /** The original-photo modes point straight at the mounted Eagle library. */

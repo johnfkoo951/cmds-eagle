@@ -27,8 +27,325 @@ __export(main_exports, {
   default: () => CMDSPACELinkEagle
 });
 module.exports = __toCommonJS(main_exports);
-var import_obsidian5 = require("obsidian");
+var import_obsidian6 = require("obsidian");
 var import_os2 = require("os");
+
+// src/asset-browser.ts
+var import_obsidian = require("obsidian");
+
+// src/asset-tools.ts
+var normalized = (path) => path.normalize("NFC").replace(/\\/g, "/").replace(/\/+$/, "");
+function captureFolder(note, library, rules) {
+  const source = normalized(note);
+  const target = normalized(library);
+  let best = -1;
+  let selected;
+  for (const rule of rules) {
+    if (target !== normalized(rule.library))
+      continue;
+    const prefix = normalized(rule.vaultFolder);
+    if (prefix && !source.startsWith(prefix + "/"))
+      continue;
+    if (prefix.length <= best)
+      continue;
+    best = prefix.length;
+    selected = rule.folderId;
+  }
+  return selected;
+}
+function portableItemId(path, thumbnailRoot) {
+  var _a, _b;
+  const prefix = normalized(thumbnailRoot) + "/portable/";
+  const local = normalized(path);
+  if (!local.startsWith(prefix))
+    return null;
+  return (_b = (_a = local.slice(prefix.length).match(/^([a-z0-9]+)\.[a-z0-9]+$/i)) == null ? void 0 : _a[1]) != null ? _b : null;
+}
+function sourceForAssetScan(source) {
+  let fence = "";
+  return source.replace(/<!--[^]*?-->/g, "").split("\n").map((line) => {
+    const marker = line.match(/^ {0,3}(`{3,}|~{3,})/);
+    if (fence) {
+      if (marker && marker[1].startsWith(fence) && !line.slice(marker[0].length).trim())
+        fence = "";
+      return "";
+    }
+    if (marker) {
+      fence = marker[1];
+      return "";
+    }
+    return line.replace(/(`+).*?\1/g, "");
+  }).join("\n");
+}
+function classifyFile(check) {
+  if (check.exists)
+    return "available";
+  if (!check.libraryOnline)
+    return "unverified";
+  return check.replacement ? "renamed" : "missing";
+}
+
+// src/eagle-library.ts
+function normalizeLibraryPath(path) {
+  return path.replace(/[/\\]+$/, "");
+}
+function libraryNameFromPath(path) {
+  var _a;
+  if (!path)
+    return "";
+  const trimmed = path.replace(/[/\\]+$/, "");
+  const basename = (_a = trimmed.split(/[/\\]/).pop()) != null ? _a : "";
+  return basename.replace(/\.library$/i, "");
+}
+function flattenFolders(folders) {
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  const walk = (nodes, prefix, depth) => {
+    var _a;
+    for (const node of nodes != null ? nodes : []) {
+      if (!node || typeof node.id !== "string")
+        continue;
+      if (seen.has(node.id))
+        continue;
+      seen.add(node.id);
+      const path = prefix ? `${prefix}/${node.name}` : node.name;
+      out.push({
+        id: node.id,
+        name: node.name,
+        path,
+        depth,
+        imageCount: (_a = node.imageCount) != null ? _a : 0
+      });
+      if (Array.isArray(node.children) && node.children.length > 0) {
+        walk(node.children, path, depth + 1);
+      }
+    }
+  };
+  walk(folders != null ? folders : [], "", 0);
+  return out;
+}
+function findFolderByPath(flat, path) {
+  var _a;
+  if (!path)
+    return null;
+  return (_a = flat.find((folder) => folder.path === path)) != null ? _a : null;
+}
+function findFolderById(flat, id) {
+  var _a;
+  if (!id)
+    return null;
+  return (_a = flat.find((folder) => folder.id === id)) != null ? _a : null;
+}
+function resolveDefaultFolder(flat, profile) {
+  const byId = findFolderById(flat, profile.defaultFolderId);
+  if (byId) {
+    return { id: byId.id, path: byId.path, repaired: false };
+  }
+  const byPath = findFolderByPath(flat, profile.defaultFolderPath);
+  if (byPath) {
+    return { id: byPath.id, path: byPath.path, repaired: true };
+  }
+  return null;
+}
+function libraryProfileFor(libraries, path) {
+  var _a;
+  if (!path)
+    return null;
+  const target = normalizeLibraryPath(path);
+  return (_a = libraries.find((library) => normalizeLibraryPath(library.path) === target)) != null ? _a : null;
+}
+function upsertLibraryProfile(libraries, profile) {
+  const normalized2 = { ...profile, path: normalizeLibraryPath(profile.path) };
+  const index = libraries.findIndex(
+    (library) => normalizeLibraryPath(library.path) === normalized2.path
+  );
+  if (index === -1) {
+    return [...libraries, normalized2];
+  }
+  const next = [...libraries];
+  next[index] = { ...next[index], ...normalized2 };
+  return next;
+}
+function removeLibraryProfile(libraries, path) {
+  const target = normalizeLibraryPath(path);
+  return libraries.filter((library) => normalizeLibraryPath(library.path) !== target);
+}
+function classifyLibraryPresence(facts) {
+  if (facts.inEagleHistory === null)
+    return "unverified";
+  if (!facts.inEagleHistory && !facts.existsOnDisk)
+    return "missing";
+  return "present";
+}
+function missingLibraryPaths(libraries, eagleHistory, existsOnDisk) {
+  const known = eagleHistory === null ? null : new Set(eagleHistory.map(normalizeLibraryPath));
+  return libraries.filter((library) => classifyLibraryPresence({
+    inEagleHistory: known === null ? null : known.has(normalizeLibraryPath(library.path)),
+    existsOnDisk: existsOnDisk(library.path)
+  }) === "missing").map((library) => normalizeLibraryPath(library.path));
+}
+var FILE_EMBED = /file:\/\/(\/[^)\s"']*?\.library)\/images\/([A-Za-z0-9]+)\.info\/([^)\s"']+)/g;
+var DEEPLINK = /eagle:\/\/item\/([A-Za-z0-9]+)/g;
+function decodePercent(value) {
+  try {
+    return decodeURIComponent(value);
+  } catch (e) {
+    return value;
+  }
+}
+function parseEagleReferences(content) {
+  const byId = /* @__PURE__ */ new Map();
+  for (const match of content.matchAll(FILE_EMBED)) {
+    const libraryPath = decodePercent(match[1]).replace(/^\/(?=[A-Za-z]:\/)/, "");
+    const id = match[2];
+    byId.set(id, {
+      id,
+      libraryPath,
+      filePath: `${libraryPath}/images/${id}.info/${decodePercent(match[3])}`
+    });
+  }
+  for (const match of content.matchAll(DEEPLINK)) {
+    const id = match[1];
+    if (!byId.has(id))
+      byId.set(id, { id });
+  }
+  return [...byId.values()];
+}
+function groupReferencesByLibrary(refs) {
+  const grouped = /* @__PURE__ */ new Map();
+  for (const ref of refs) {
+    const key = ref.libraryPath ? normalizeLibraryPath(ref.libraryPath) : "";
+    const bucket = grouped.get(key);
+    if (bucket)
+      bucket.push(ref);
+    else
+      grouped.set(key, [ref]);
+  }
+  return grouped;
+}
+
+// src/asset-browser.ts
+var labels = {
+  missing: "Missing",
+  renamed: "Renamed",
+  unverified: "Unverified",
+  available: "Available"
+};
+var pageSize = 50;
+var AssetBrowser = class extends import_obsidian.Modal {
+  constructor(app, inspect, selected) {
+    super(app);
+    this.inspect = inspect;
+    this.selected = selected;
+    this.rows = [];
+    this.stopped = false;
+    this.limit = pageSize;
+  }
+  onOpen() {
+    this.titleEl.setText(this.selected ? "Eagle image backlinks" : "Eagle asset health");
+    this.contentEl.createEl("p", { text: this.selected ? "Other Markdown notes that reference the same Eagle item ID." : "Checks file paths on registered and open libraries without switching libraries. Unmounted libraries and deep links without a file path are unverified." });
+    const controls = this.contentEl.createDiv({ cls: "cmds-eagle-browser-controls" });
+    this.filter = controls.createEl("select", { attr: { "aria-label": this.selected ? "Item ID" : "File status" } });
+    if (this.selected) {
+      for (const id of this.selected.ids)
+        this.filter.createEl("option", { text: id, value: id });
+    } else {
+      this.filter.createEl("option", { text: "All statuses", value: "" });
+      for (const [value, text] of Object.entries(labels))
+        this.filter.createEl("option", { text, value });
+    }
+    this.search = controls.createEl("input", { type: "search", placeholder: "Filter by note or item ID", attr: { "aria-label": "Filter results" } });
+    this.progress = this.contentEl.createDiv({ cls: "setting-item-description" });
+    this.summary = this.contentEl.createEl("p");
+    this.list = this.contentEl.createDiv({ cls: "cmds-eagle-browser-results" });
+    const refresh = () => {
+      window.clearTimeout(this.timer);
+      this.limit = pageSize;
+      this.timer = window.setTimeout(() => this.render(), 100);
+    };
+    this.search.addEventListener("input", refresh);
+    this.search.addEventListener("compositionend", refresh);
+    this.filter.addEventListener("change", refresh);
+    void this.scan().catch(() => this.progress.setText("Scan interrupted. Results are incomplete."));
+  }
+  onClose() {
+    this.stopped = true;
+    window.clearTimeout(this.timer);
+    this.contentEl.empty();
+  }
+  async scan() {
+    var _a;
+    const files = this.app.vault.getMarkdownFiles();
+    const wanted = new Set((_a = this.selected) == null ? void 0 : _a.ids);
+    const cache = /* @__PURE__ */ new Map();
+    let next = 0, complete = 0, failed = 0;
+    this.progress.setText(`Scanning ${files.length} notes\u2026`);
+    const worker = async () => {
+      var _a2, _b;
+      while (!this.stopped && next < files.length) {
+        const note = files[next++];
+        try {
+          if (note.path === ((_a2 = this.selected) == null ? void 0 : _a2.note))
+            continue;
+          const text = await this.app.vault.cachedRead(note);
+          if (!text.includes("eagle://item/") && !text.includes(".library/images/"))
+            continue;
+          for (const ref of parseEagleReferences(sourceForAssetScan(text))) {
+            if (this.stopped)
+              return;
+            if (this.selected && !wanted.has(ref.id))
+              continue;
+            let status = "unverified";
+            if (!this.selected && ref.filePath) {
+              const check = (_b = cache.get(ref.filePath)) != null ? _b : this.inspect(ref);
+              cache.set(ref.filePath, check);
+              status = await check;
+            }
+            this.rows.push({ note, id: ref.id, status });
+          }
+        } catch (e) {
+          failed++;
+        } finally {
+          complete++;
+          if (!this.stopped && complete % 250 === 0) {
+            this.progress.setText(`Scanned ${complete}/${files.length} notes\u2026`);
+            await new Promise((resolve) => window.setTimeout(resolve, 0));
+          }
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: 6 }, worker));
+    if (this.stopped)
+      return;
+    const rank = Object.keys(labels);
+    this.rows.sort((a, b) => rank.indexOf(a.status) - rank.indexOf(b.status) || a.note.path.localeCompare(b.note.path));
+    this.progress.setText(`${complete} notes checked \xB7 ${failed} read errors` + (this.selected ? "" : " \xB7 " + Object.entries(labels).map(([key, label]) => `${label}: ${this.rows.filter((row) => row.status === key).length}`).join(" \xB7 ")));
+    this.render();
+  }
+  render() {
+    if (this.stopped)
+      return;
+    const query = this.search.value.trim().normalize("NFC").toLowerCase();
+    const filter = this.filter.value;
+    const rows = this.rows.filter((row) => (!filter || filter === (this.selected ? row.id : row.status)) && `${row.note.path} ${row.id}`.normalize("NFC").toLowerCase().includes(query));
+    this.list.empty();
+    this.summary.setText(`${rows.length} matching note\u2013item pairs`);
+    for (const row of rows.slice(0, this.limit)) {
+      const button = this.list.createEl("button", { cls: "cmds-eagle-browser-row" });
+      button.createSpan({ text: row.note.path });
+      button.createEl("small", { text: this.selected ? row.id : `${labels[row.status]} \xB7 ${row.id}` });
+      button.addEventListener("click", () => {
+        this.close();
+        void this.app.workspace.getLeaf("tab").openFile(row.note);
+      });
+    }
+    if (rows.length > this.limit)
+      this.list.createEl("button", { text: "Show more" }).addEventListener("click", () => {
+        this.limit += pageSize;
+        this.render();
+      });
+  }
+};
 
 // src/types.ts
 var SUPPORTED_IMAGE_EXTENSIONS = [
@@ -133,6 +450,7 @@ var DEFAULT_SETTINGS = {
   librarySwitchTimeoutMs: 15e3,
   pruneMissingLibrariesOnScan: false,
   folderTargetMode: "library-default",
+  captureRules: [],
   enableCrossPlatform: false,
   autoConvertCrossPlatformPaths: false,
   // Rewriting the note itself makes two machines take turns editing the same
@@ -141,152 +459,13 @@ var DEFAULT_SETTINGS = {
   computers: []
 };
 
-// src/eagle-library.ts
-function normalizeLibraryPath(path) {
-  return path.replace(/[/\\]+$/, "");
-}
-function libraryNameFromPath(path) {
-  var _a;
-  if (!path)
-    return "";
-  const trimmed = path.replace(/[/\\]+$/, "");
-  const basename = (_a = trimmed.split(/[/\\]/).pop()) != null ? _a : "";
-  return basename.replace(/\.library$/i, "");
-}
-function flattenFolders(folders) {
-  const out = [];
-  const seen = /* @__PURE__ */ new Set();
-  const walk = (nodes, prefix, depth) => {
-    var _a;
-    for (const node of nodes != null ? nodes : []) {
-      if (!node || typeof node.id !== "string")
-        continue;
-      if (seen.has(node.id))
-        continue;
-      seen.add(node.id);
-      const path = prefix ? `${prefix}/${node.name}` : node.name;
-      out.push({
-        id: node.id,
-        name: node.name,
-        path,
-        depth,
-        imageCount: (_a = node.imageCount) != null ? _a : 0
-      });
-      if (Array.isArray(node.children) && node.children.length > 0) {
-        walk(node.children, path, depth + 1);
-      }
-    }
-  };
-  walk(folders != null ? folders : [], "", 0);
-  return out;
-}
-function findFolderByPath(flat, path) {
-  var _a;
-  if (!path)
-    return null;
-  return (_a = flat.find((folder) => folder.path === path)) != null ? _a : null;
-}
-function findFolderById(flat, id) {
-  var _a;
-  if (!id)
-    return null;
-  return (_a = flat.find((folder) => folder.id === id)) != null ? _a : null;
-}
-function resolveDefaultFolder(flat, profile) {
-  const byId = findFolderById(flat, profile.defaultFolderId);
-  if (byId) {
-    return { id: byId.id, path: byId.path, repaired: false };
-  }
-  const byPath = findFolderByPath(flat, profile.defaultFolderPath);
-  if (byPath) {
-    return { id: byPath.id, path: byPath.path, repaired: true };
-  }
-  return null;
-}
-function libraryProfileFor(libraries, path) {
-  var _a;
-  if (!path)
-    return null;
-  const target = normalizeLibraryPath(path);
-  return (_a = libraries.find((library) => normalizeLibraryPath(library.path) === target)) != null ? _a : null;
-}
-function upsertLibraryProfile(libraries, profile) {
-  const normalized = { ...profile, path: normalizeLibraryPath(profile.path) };
-  const index = libraries.findIndex(
-    (library) => normalizeLibraryPath(library.path) === normalized.path
-  );
-  if (index === -1) {
-    return [...libraries, normalized];
-  }
-  const next = [...libraries];
-  next[index] = { ...next[index], ...normalized };
-  return next;
-}
-function removeLibraryProfile(libraries, path) {
-  const target = normalizeLibraryPath(path);
-  return libraries.filter((library) => normalizeLibraryPath(library.path) !== target);
-}
-function classifyLibraryPresence(facts) {
-  if (facts.inEagleHistory === null)
-    return "unverified";
-  if (!facts.inEagleHistory && !facts.existsOnDisk)
-    return "missing";
-  return "present";
-}
-function missingLibraryPaths(libraries, eagleHistory, existsOnDisk) {
-  const known = eagleHistory === null ? null : new Set(eagleHistory.map(normalizeLibraryPath));
-  return libraries.filter((library) => classifyLibraryPresence({
-    inEagleHistory: known === null ? null : known.has(normalizeLibraryPath(library.path)),
-    existsOnDisk: existsOnDisk(library.path)
-  }) === "missing").map((library) => normalizeLibraryPath(library.path));
-}
-var FILE_EMBED = /file:\/\/(\/[^)\s"']*?\.library)\/images\/([A-Za-z0-9]+)\.info\/([^)\s"']+)/g;
-var DEEPLINK = /eagle:\/\/item\/([A-Za-z0-9]+)/g;
-function decodePercent(value) {
-  try {
-    return decodeURIComponent(value);
-  } catch (e) {
-    return value;
-  }
-}
-function parseEagleReferences(content) {
-  const byId = /* @__PURE__ */ new Map();
-  for (const match of content.matchAll(FILE_EMBED)) {
-    const libraryPath = decodePercent(match[1]).replace(/^\/(?=[A-Za-z]:\/)/, "");
-    const id = match[2];
-    byId.set(id, {
-      id,
-      libraryPath,
-      filePath: `${libraryPath}/images/${id}.info/${decodePercent(match[3])}`
-    });
-  }
-  for (const match of content.matchAll(DEEPLINK)) {
-    const id = match[1];
-    if (!byId.has(id))
-      byId.set(id, { id });
-  }
-  return [...byId.values()];
-}
-function groupReferencesByLibrary(refs) {
-  const grouped = /* @__PURE__ */ new Map();
-  for (const ref of refs) {
-    const key = ref.libraryPath ? normalizeLibraryPath(ref.libraryPath) : "";
-    const bucket = grouped.get(key);
-    if (bucket)
-      bucket.push(ref);
-    else
-      grouped.set(key, [ref]);
-  }
-  return grouped;
-}
-
 // src/canonical.ts
 var CARD_SEPARATOR = " \xB7 ";
 var OPEN_IN_EAGLE_LABEL = "Open in Eagle";
 var CLOUD_LABEL = "Cloud";
 var MODES_WITH_CARD = /* @__PURE__ */ new Set(["photo-info", "cmds-eagle"]);
 function modeNeedsThumbnail(mode) {
-  return mode === "photo-info" || mode === "photo-only";
+  return mode === "photo-info" || mode === "photo-only" || mode === "portable-original";
 }
 function modeUsesOriginalFile(mode) {
   return mode === "cmds-eagle" || mode === "cmds-eagle-photo-only" || mode === "cmds-eagle-photo-link";
@@ -539,8 +718,8 @@ function comparable(path, platform) {
   return platform === "win32" ? path.toLowerCase() : path;
 }
 function isAbsolutePath(path) {
-  const normalized = normalizePath(path.trim());
-  return normalized.startsWith("/") || /^[A-Za-z]:(\/|$)/.test(normalized);
+  const normalized2 = normalizePath(path.trim());
+  return normalized2.startsWith("/") || /^[A-Za-z]:(\/|$)/.test(normalized2);
 }
 function profileLibraryRoot(computer) {
   var _a, _b;
@@ -556,13 +735,13 @@ function profileLibraryRoot(computer) {
   return normalizePath(sub ? `${home}/${sub}` : home);
 }
 function matchLibraryRoot(path, computers) {
-  const normalized = normalizePath(path);
+  const normalized2 = normalizePath(path);
   let best = null;
   for (const computer of computers) {
     const root = profileLibraryRoot(computer);
     if (!root)
       continue;
-    const relative = relativeToRoot(normalized, root, computer.platform);
+    const relative = relativeToRoot(normalized2, root, computer.platform);
     if (relative === null)
       continue;
     if (!best || root.length > best.root.length) {
@@ -617,17 +796,17 @@ function encodeSegments(segments) {
   return segments.map((segment) => encodeURIComponent(segment)).join("/");
 }
 function pathToFileUrl(path) {
-  const normalized = normalizePath(path);
-  if (normalized.startsWith(UNC_PREFIX)) {
-    const [, , host, ...rest] = normalized.split("/");
+  const normalized2 = normalizePath(path);
+  if (normalized2.startsWith(UNC_PREFIX)) {
+    const [, , host, ...rest] = normalized2.split("/");
     const encodedHost = encodeURIComponent(host);
     return rest.length ? `${FILE_SCHEME}${encodedHost}/${encodeSegments(rest)}` : `${FILE_SCHEME}${encodedHost}`;
   }
-  if (/^[A-Za-z]:/.test(normalized)) {
-    const [drive, ...rest] = normalized.split("/");
+  if (/^[A-Za-z]:/.test(normalized2)) {
+    const [drive, ...rest] = normalized2.split("/");
     return rest.length ? `${FILE_SCHEME}/${drive}/${encodeSegments(rest)}` : `${FILE_SCHEME}/${drive}`;
   }
-  return `${FILE_SCHEME}${encodeSegments(normalized.split("/"))}`;
+  return `${FILE_SCHEME}${encodeSegments(normalized2.split("/"))}`;
 }
 function pathToResourceUrl(path, resourcePathPrefix) {
   const fileUrl = pathToFileUrl(path);
@@ -819,8 +998,8 @@ function isEagleLibraryPath(text) {
   return !!info && /\.[a-z0-9]+$/i.test(info.fileName);
 }
 function parseEagleInfoPath(path) {
-  const normalized = path.replace(/\\/g, "/");
-  const match = normalized.match(/^(.*\.library\/images\/([A-Za-z0-9]+)\.info)\/([^/]+)$/);
+  const normalized2 = path.replace(/\\/g, "/");
+  const match = normalized2.match(/^(.*\.library\/images\/([A-Za-z0-9]+)\.info)\/([^/]+)$/);
   if (!match)
     return null;
   return { dir: match[1], itemId: match[2], fileName: match[3] };
@@ -876,7 +1055,7 @@ function droppedFilePath(file) {
 }
 
 // src/api.ts
-var import_obsidian = require("obsidian");
+var import_obsidian2 = require("obsidian");
 var EagleApiService = class {
   constructor(settings) {
     this.baseUrl = settings.eagleApiBaseUrl;
@@ -1000,7 +1179,7 @@ var EagleApiService = class {
   async getLibraryPath() {
     var _a;
     try {
-      const response = await (0, import_obsidian.requestUrl)({
+      const response = await (0, import_obsidian2.requestUrl)({
         url: `${this.baseUrl}/api/library/info`,
         method: "GET"
       });
@@ -1140,7 +1319,7 @@ var EagleApiService = class {
       return false;
     }
     try {
-      const response = await (0, import_obsidian.requestUrl)({
+      const response = await (0, import_obsidian2.requestUrl)({
         url: `${this.r2WorkerUrl}/health`,
         method: "GET",
         headers: {
@@ -1253,7 +1432,7 @@ var EagleApiService = class {
     return `${this.baseUrl}/api/item/thumbnail?id=${id}`;
   }
   async get(endpoint) {
-    const response = await (0, import_obsidian.requestUrl)({
+    const response = await (0, import_obsidian2.requestUrl)({
       url: `${this.baseUrl}${endpoint}`,
       method: "GET",
       headers: {
@@ -1263,7 +1442,7 @@ var EagleApiService = class {
     return response.json;
   }
   async post(endpoint, body) {
-    const response = await (0, import_obsidian.requestUrl)({
+    const response = await (0, import_obsidian2.requestUrl)({
       url: `${this.baseUrl}${endpoint}`,
       method: "POST",
       headers: {
@@ -1331,11 +1510,11 @@ function getMimeType(ext) {
 }
 
 // src/modals.ts
-var import_obsidian2 = require("obsidian");
+var import_obsidian3 = require("obsidian");
 function composing(event) {
   return event.isComposing || event.keyCode === 229;
 }
-var EagleSuggestModal = class extends import_obsidian2.FuzzySuggestModal {
+var EagleSuggestModal = class extends import_obsidian3.FuzzySuggestModal {
   constructor(app) {
     super(app);
     this.inputEl.addEventListener("keydown", (evt) => {
@@ -1553,7 +1732,7 @@ var EagleSearchModal = class extends EagleSuggestModal {
     try {
       const connected = await this.api.isConnected();
       if (!connected) {
-        new import_obsidian2.Notice("Eagle is not running. Please start Eagle and try again.");
+        new import_obsidian3.Notice("Eagle is not running. Please start Eagle and try again.");
         this.close();
         return;
       }
@@ -1576,7 +1755,7 @@ var EagleSearchModal = class extends EagleSuggestModal {
       this.refreshList();
     } catch (error) {
       console.error("Failed to load Eagle items:", error);
-      new import_obsidian2.Notice("Failed to load Eagle items. Check console for details.");
+      new import_obsidian3.Notice("Failed to load Eagle items. Check console for details.");
     } finally {
       this.isLoading = false;
       this.scheduleKeywordSearch();
@@ -1695,14 +1874,14 @@ var EagleSearchModal = class extends EagleSuggestModal {
     }
     for (const path of candidates) {
       if (await this.isFile(path))
-        return pathToResourceUrl(path, import_obsidian2.Platform.resourcePathPrefix);
+        return pathToResourceUrl(path, import_obsidian3.Platform.resourcePathPrefix);
     }
     const reported = await this.api.getThumbnailPath(item.id);
     if (!reported)
       return null;
     for (const path of thumbnailCandidatePaths(reported)) {
       if (isBrowserRenderableImage(extensionOf2(path)) && await this.isFile(path)) {
-        return pathToResourceUrl(path, import_obsidian2.Platform.resourcePathPrefix);
+        return pathToResourceUrl(path, import_obsidian3.Platform.resourcePathPrefix);
       }
     }
     return null;
@@ -1720,15 +1899,15 @@ var EagleSearchModal = class extends EagleSuggestModal {
     void this.insertItemLink(item);
   }
   async insertItemLink(item) {
-    const activeView = this.app.workspace.getActiveViewOfType(import_obsidian2.MarkdownView);
+    const activeView = this.app.workspace.getActiveViewOfType(import_obsidian3.MarkdownView);
     if (!activeView) {
-      new import_obsidian2.Notice("No active Markdown editor");
+      new import_obsidian3.Notice("No active Markdown editor");
       return;
     }
     const editor = activeView.editor;
     if (this.settings.insertAsEmbed) {
       editor.replaceSelection(await this.buildEmbed(item));
-      new import_obsidian2.Notice(`Embedded: ${item.name}`);
+      new import_obsidian3.Notice(`Embedded: ${item.name}`);
       return;
     }
     const linkUrl = buildEagleItemUrl(item.id);
@@ -1744,7 +1923,7 @@ var EagleSearchModal = class extends EagleSuggestModal {
     } else {
       editor.replaceSelection(linkText);
     }
-    new import_obsidian2.Notice(`Inserted link to: ${item.name}`);
+    new import_obsidian3.Notice(`Inserted link to: ${item.name}`);
   }
   buildLinkCard(item) {
     const linkUrl = buildEagleItemUrl(item.id);
@@ -1765,14 +1944,14 @@ var EagleSearchModal = class extends EagleSuggestModal {
 `;
   }
   normalizeTag(tag) {
-    let normalized = tag.replace(/\s+/g, "-");
+    let normalized2 = tag.replace(/\s+/g, "-");
     if (this.settings.tagNormalization === "lowercase") {
-      normalized = normalized.toLowerCase();
+      normalized2 = normalized2.toLowerCase();
     }
     if (this.settings.tagPrefix) {
-      normalized = `${this.settings.tagPrefix}/${normalized}`;
+      normalized2 = `${this.settings.tagPrefix}/${normalized2}`;
     }
-    return normalized;
+    return normalized2;
   }
   formatFileSize(bytes) {
     if (bytes < 1024)
@@ -1884,7 +2063,7 @@ var EagleLibraryModal = class extends EagleSuggestModal {
     (_a = this.onClosed) == null ? void 0 : _a.call(this);
   }
 };
-var ImagePasteChoiceModal = class extends import_obsidian2.Modal {
+var ImagePasteChoiceModal = class extends import_obsidian3.Modal {
   constructor(app, cloudProviderName = "Cloud") {
     super(app);
     this.response = { rememberChoice: false };
@@ -1917,7 +2096,7 @@ var ImagePasteChoiceModal = class extends import_obsidian2.Modal {
       this.response.choice = "cloud";
       this.close();
     });
-    new import_obsidian2.Setting(contentEl).setName("Remember this choice").setDesc("You can change this later in plugin settings").addToggle((toggle) => {
+    new import_obsidian3.Setting(contentEl).setName("Remember this choice").setDesc("You can change this later in plugin settings").addToggle((toggle) => {
       toggle.setValue(false).onChange((value) => {
         this.response.rememberChoice = value;
       });
@@ -1938,7 +2117,7 @@ var ImagePasteChoiceModal = class extends import_obsidian2.Modal {
     });
   }
 };
-var ConfirmActionModal = class extends import_obsidian2.Modal {
+var ConfirmActionModal = class extends import_obsidian3.Modal {
   constructor(app, options) {
     var _a;
     super(app);
@@ -1952,7 +2131,7 @@ var ConfirmActionModal = class extends import_obsidian2.Modal {
     contentEl.empty();
     contentEl.createEl("h2", { text: this.title });
     contentEl.createEl("p", { text: this.body });
-    new import_obsidian2.Setting(contentEl).addButton((button) => button.setButtonText("Cancel").onClick(() => this.close())).addButton((button) => button.setButtonText(this.confirmLabel).setCta().onClick(() => {
+    new import_obsidian3.Setting(contentEl).addButton((button) => button.setButtonText("Cancel").onClick(() => this.close())).addButton((button) => button.setButtonText(this.confirmLabel).setCta().onClick(() => {
       this.confirmed = true;
       this.close();
     }));
@@ -1969,7 +2148,7 @@ var ConfirmActionModal = class extends import_obsidian2.Modal {
     });
   }
 };
-var UploadRecoveryModal = class extends import_obsidian2.Modal {
+var UploadRecoveryModal = class extends import_obsidian3.Modal {
   constructor(app, links) {
     super(app);
     this.links = links;
@@ -1978,17 +2157,18 @@ var UploadRecoveryModal = class extends import_obsidian2.Modal {
     this.titleEl.setText("Uploaded links");
     this.contentEl.createEl("p", { text: "The note changed or could not be saved. Review these links before closing. No second upload is needed." });
     this.contentEl.createEl("pre", { text: this.links.join("\n") });
-    new import_obsidian2.Setting(this.contentEl).addButton((button) => button.setButtonText("Copy links").onClick(async () => {
+    new import_obsidian3.Setting(this.contentEl).addButton((button) => button.setButtonText("Copy links").onClick(async () => {
       await navigator.clipboard.writeText(this.links.join("\n"));
-      new import_obsidian2.Notice("Links copied");
+      new import_obsidian3.Notice("Links copied");
     }));
   }
 };
 
 // src/settings.ts
-var import_obsidian3 = require("obsidian");
+var import_obsidian4 = require("obsidian");
 var import_os = require("os");
 var LINK_MODE_DESCRIPTIONS = {
+  "portable-original": "Saves a linked thumbnail for offline reading and displays the original image on connected desktops when available.",
   "photo-info": "Thumbnail linked to Eagle, plus one line of metadata. Renders on every device.",
   "photo-only": "Thumbnail linked to Eagle, nothing else. Renders on every device.",
   "link-only": "Shows only the item name as an eagle:// hyperlink. Opens that item in Eagle without copying a file into the vault.",
@@ -1997,7 +2177,7 @@ var LINK_MODE_DESCRIPTIONS = {
   "cmds-eagle-photo-link": "Embeds the original image as an eagle:// hyperlink. Clicking the image opens that item in Eagle."
 };
 var SCAN_EAGLE_LABEL = "Scan Eagle";
-var CMDSPACEEagleSettingTab = class extends import_obsidian3.PluginSettingTab {
+var CMDSPACEEagleSettingTab = class extends import_obsidian4.PluginSettingTab {
   constructor(app, plugin) {
     super(app, plugin);
     this.plugin = plugin;
@@ -2014,39 +2194,39 @@ var CMDSPACEEagleSettingTab = class extends import_obsidian3.PluginSettingTab {
   display() {
     const { containerEl } = this;
     containerEl.empty();
-    new import_obsidian3.Setting(containerEl).setName("Connection").setHeading();
-    new import_obsidian3.Setting(containerEl).setName("Eagle API base URL").setDesc("The base URL for Eagle's local API (default: http://localhost:41595)").addText((text) => text.setPlaceholder("http://localhost:41595").setValue(this.plugin.settings.eagleApiBaseUrl).onChange(async (value) => {
+    new import_obsidian4.Setting(containerEl).setName("Connection").setHeading();
+    new import_obsidian4.Setting(containerEl).setName("Eagle API base URL").setDesc("The base URL for Eagle's local API (default: http://localhost:41595)").addText((text) => text.setPlaceholder("http://localhost:41595").setValue(this.plugin.settings.eagleApiBaseUrl).onChange(async (value) => {
       this.plugin.settings.eagleApiBaseUrl = value || "http://localhost:41595";
       await this.plugin.saveSettings();
     }));
-    new import_obsidian3.Setting(containerEl).setName("Connection timeout").setDesc("Timeout in milliseconds for API requests").addText((text) => text.setPlaceholder("5000").setValue(this.plugin.settings.connectionTimeout.toString()).onChange(async (value) => {
+    new import_obsidian4.Setting(containerEl).setName("Connection timeout").setDesc("Timeout in milliseconds for API requests").addText((text) => text.setPlaceholder("5000").setValue(this.plugin.settings.connectionTimeout.toString()).onChange(async (value) => {
       const num = parseInt(value, 10);
       if (!isNaN(num) && num > 0) {
         this.plugin.settings.connectionTimeout = num;
         await this.plugin.saveSettings();
       }
     }));
-    new import_obsidian3.Setting(containerEl).setName("Test connection").setDesc("Check if Eagle is running and accessible").addButton((button) => button.setButtonText("Test").onClick(async () => {
+    new import_obsidian4.Setting(containerEl).setName("Test connection").setDesc("Check if Eagle is running and accessible").addButton((button) => button.setButtonText("Test").onClick(async () => {
       const api = new EagleApiService(this.plugin.settings);
       const info = await api.getApplicationInfo();
       if (info) {
-        new import_obsidian3.Notice(`\u2713 Connected to Eagle ${info.version} (${info.platform})`);
+        new import_obsidian4.Notice(`\u2713 Connected to Eagle ${info.version} (${info.platform})`);
       } else {
-        new import_obsidian3.Notice("Failed to connect to Eagle. Make sure Eagle is running.");
+        new import_obsidian4.Notice("Failed to connect to Eagle. Make sure Eagle is running.");
       }
     }));
-    new import_obsidian3.Setting(containerEl).setName("Eagle libraries").setHeading();
+    new import_obsidian4.Setting(containerEl).setName("Eagle libraries").setHeading();
     containerEl.createEl("div", {
       cls: "setting-item-description cmds-eagle-info-block",
       text: "Eagle opens one library at a time. Importing into another library switches the app to it and, when switch back is enabled, switches back afterward, taking about a second each way."
     });
-    new import_obsidian3.Setting(containerEl).setName("Target library").addDropdown((dropdown) => dropdown.addOption("active", "Currently open library").addOption("default", "Always a specific library").addOption("ask", "Ask every time").setValue(this.plugin.settings.libraryTargetMode).onChange(async (value) => {
+    new import_obsidian4.Setting(containerEl).setName("Target library").addDropdown((dropdown) => dropdown.addOption("active", "Currently open library").addOption("default", "Always a specific library").addOption("ask", "Ask every time").setValue(this.plugin.settings.libraryTargetMode).onChange(async (value) => {
       this.plugin.settings.libraryTargetMode = value;
       await this.plugin.saveSettings();
       this.display();
     }));
     if (this.plugin.settings.libraryTargetMode === "default") {
-      new import_obsidian3.Setting(containerEl).setName("Default library").addDropdown((dropdown) => {
+      new import_obsidian4.Setting(containerEl).setName("Default library").addDropdown((dropdown) => {
         if (this.plugin.settings.libraries.length === 0) {
           dropdown.addOption("", "No libraries detected yet").setDisabled(true);
         } else {
@@ -2061,45 +2241,58 @@ var CMDSPACEEagleSettingTab = class extends import_obsidian3.PluginSettingTab {
         });
       });
     }
-    new import_obsidian3.Setting(containerEl).setName("Target folder").addDropdown((dropdown) => dropdown.addOption("library-default", "Each library's default folder").addOption("ask", "Ask every time").addOption("none", "Library root").setValue(this.plugin.settings.folderTargetMode).onChange(async (value) => {
+    new import_obsidian4.Setting(containerEl).setName("Target folder").addDropdown((dropdown) => dropdown.addOption("library-default", "Each library's default folder").addOption("ask", "Ask every time").addOption("none", "Library root").setValue(this.plugin.settings.folderTargetMode).onChange(async (value) => {
       this.plugin.settings.folderTargetMode = value;
       await this.plugin.saveSettings();
     }));
-    new import_obsidian3.Setting(containerEl).setName("Switch back after import").setDesc("Eagle returns to the library you had open.").addToggle((toggle) => toggle.setValue(this.plugin.settings.restoreLibraryAfterImport).onChange(async (value) => {
+    new import_obsidian4.Setting(containerEl).setName("Switch back after import").setDesc("Eagle returns to the library you had open.").addToggle((toggle) => toggle.setValue(this.plugin.settings.restoreLibraryAfterImport).onChange(async (value) => {
       this.plugin.settings.restoreLibraryAfterImport = value;
       await this.plugin.saveSettings();
     }));
-    new import_obsidian3.Setting(containerEl).setName("Library switch timeout").setDesc("Timeout in milliseconds (minimum 1000). A switch normally completes in about a second.").addText((text) => text.setValue(this.plugin.settings.librarySwitchTimeoutMs.toString()).onChange(async (value) => {
+    new import_obsidian4.Setting(containerEl).setName("Library switch timeout").setDesc("Timeout in milliseconds (minimum 1000). A switch normally completes in about a second.").addText((text) => text.setValue(this.plugin.settings.librarySwitchTimeoutMs.toString()).onChange(async (value) => {
       const timeout = Number.parseInt(value, 10);
       if (Number.isNaN(timeout) || timeout < 1e3)
         return;
       this.plugin.settings.librarySwitchTimeoutMs = timeout;
       await this.plugin.saveSettings();
     }));
-    new import_obsidian3.Setting(containerEl).setName("Remove missing libraries on scan").setDesc("Scan Eagle drops libraries Eagle no longer lists that are also gone from disk. Off: they stay, marked missing, for you to remove.").addToggle((toggle) => toggle.setValue(this.plugin.settings.pruneMissingLibrariesOnScan).onChange(async (value) => {
+    new import_obsidian4.Setting(containerEl).setName("Remove missing libraries on scan").setDesc("Scan Eagle drops libraries Eagle no longer lists that are also gone from disk. Off: they stay, marked missing, for you to remove.").addToggle((toggle) => toggle.setValue(this.plugin.settings.pruneMissingLibrariesOnScan).onChange(async (value) => {
       this.plugin.settings.pruneMissingLibrariesOnScan = value;
       await this.plugin.saveSettings();
     }));
-    new import_obsidian3.Setting(containerEl).setName("Detect libraries").addButton((button) => button.setButtonText(SCAN_EAGLE_LABEL).onClick(async () => {
+    new import_obsidian4.Setting(containerEl).setName("Detect libraries").addButton((button) => button.setButtonText(SCAN_EAGLE_LABEL).onClick(async () => {
       button.setDisabled(true).setButtonText("Scanning\u2026");
       try {
         const result = await this.plugin.detectLibraries();
-        new import_obsidian3.Notice(this.describeScan(result));
+        new import_obsidian4.Notice(this.describeScan(result));
         this.display();
       } catch (error) {
         console.error("Failed to detect libraries:", error);
-        new import_obsidian3.Notice("Eagle library detection failed. Check that the app is running.");
+        new import_obsidian4.Notice("Eagle library detection failed. Check that the app is running.");
       } finally {
         button.setDisabled(false).setButtonText(SCAN_EAGLE_LABEL);
       }
     }));
     if (this.plugin.missingLibraries.length > 0) {
-      new import_obsidian3.Setting(containerEl).setName("Missing libraries").setDesc(`${this.plugin.missingLibraries.length} stored ${this.plugin.missingLibraries.length === 1 ? "library is" : "libraries are"} gone from Eagle and from disk. Removing them also clears their saved default folder.`).addButton((button) => button.setButtonText("Remove all missing").setWarning().onClick(async () => {
+      new import_obsidian4.Setting(containerEl).setName("Missing libraries").setDesc(`${this.plugin.missingLibraries.length} stored ${this.plugin.missingLibraries.length === 1 ? "library is" : "libraries are"} gone from Eagle and from disk. Removing them also clears their saved default folder.`).addButton((button) => button.setButtonText("Remove all missing").setWarning().onClick(async () => {
         const removed = await this.plugin.removeMissingLibraries();
-        new import_obsidian3.Notice(`Removed ${removed} missing ${removed === 1 ? "library" : "libraries"}`);
+        new import_obsidian4.Notice(`Removed ${removed} missing ${removed === 1 ? "library" : "libraries"}`);
         this.display();
       }));
     }
+    new import_obsidian4.Setting(containerEl).setName("Smart capture").setHeading();
+    new import_obsidian4.Setting(containerEl).setName("Route captures from the current note folder").setDesc("Applies to pasted or dropped images in this folder and its subfolders. The closest matching folder wins within the target library. Ask every time still takes priority.").addButton((button) => button.setButtonText("Choose destination").onClick(async () => {
+      await this.plugin.addCaptureRule();
+      this.display();
+    }));
+    for (const rule of this.plugin.settings.captureRules) {
+      new import_obsidian4.Setting(containerEl).setName(rule.vaultFolder || "/").setDesc(`${rule.library} \u2192 ${rule.folderName || rule.folderId}`).addButton((button) => button.setButtonText("Remove").onClick(async () => {
+        this.plugin.settings.captureRules = this.plugin.settings.captureRules.filter((r) => r !== rule);
+        await this.plugin.saveSettings();
+        this.display();
+      }));
+    }
+    new import_obsidian4.Setting(containerEl).setName("Registered libraries").setHeading();
     for (const profile of this.plugin.settings.libraries) {
       const isMissing = this.plugin.missingLibraries.includes(
         normalizeLibraryPath(profile.path)
@@ -2114,7 +2307,7 @@ var CMDSPACEEagleSettingTab = class extends import_obsidian3.PluginSettingTab {
         fragment.createDiv({ text: `Default folder: ${profile.defaultFolderPath || "library root"}` });
         fragment.createDiv({ text: profile.path, cls: "setting-item-description" });
       });
-      const librarySetting = new import_obsidian3.Setting(containerEl).setName(profile.name).setDesc(description);
+      const librarySetting = new import_obsidian4.Setting(containerEl).setName(profile.name).setDesc(description);
       if (isMissing) {
         librarySetting.settingEl.addClass("cmds-eagle-library-missing");
       } else {
@@ -2140,74 +2333,74 @@ var CMDSPACEEagleSettingTab = class extends import_obsidian3.PluginSettingTab {
         text: "No libraries have been detected yet. Press Scan Eagle to find them."
       });
     }
-    new import_obsidian3.Setting(containerEl).setName("Image paste/drop behavior").setHeading();
-    new import_obsidian3.Setting(containerEl).setName("Where to store images").setDesc("What to do with an image when you paste or drop it").addDropdown((dropdown) => dropdown.addOption("eagle", "Import into Eagle (recommended)").addOption("local", "Save to vault as an attachment").addOption("cloud", "Upload to cloud provider").addOption("ask", "Ask every time").setValue(this.plugin.settings.imagePasteBehavior).onChange(async (value) => {
+    new import_obsidian4.Setting(containerEl).setName("Image paste/drop behavior").setHeading();
+    new import_obsidian4.Setting(containerEl).setName("Where to store images").setDesc("What to do with an image when you paste or drop it").addDropdown((dropdown) => dropdown.addOption("eagle", "Import into Eagle (recommended)").addOption("local", "Save to vault as an attachment").addOption("cloud", "Upload to cloud provider").addOption("ask", "Ask every time").setValue(this.plugin.settings.imagePasteBehavior).onChange(async (value) => {
       this.plugin.settings.imagePasteBehavior = value;
       await this.plugin.saveSettings();
     }));
-    new import_obsidian3.Setting(containerEl).setName("What goes into the note").setDesc(LINK_MODE_DESCRIPTIONS[this.plugin.settings.linkMode]).addDropdown((dropdown) => dropdown.addOption("photo-info", "Photo + info \u2014 portable thumbnail").addOption("photo-only", "Photo only \u2014 portable thumbnail").addOption("cmds-eagle", "Original photo + info \u2014 registered desktops").addOption("cmds-eagle-photo-only", "Original photo only \u2014 registered desktops").addOption("cmds-eagle-photo-link", "Original photo linked to eagle \u2014 registered desktops").addOption("link-only", "Eagle link only \u2014 hyperlink text").setValue(this.plugin.settings.linkMode).onChange(async (value) => {
+    new import_obsidian4.Setting(containerEl).setName("What goes into the note").setDesc(LINK_MODE_DESCRIPTIONS[this.plugin.settings.linkMode]).addDropdown((dropdown) => dropdown.addOption("portable-original", "Portable preview with desktop original").addOption("photo-info", "Photo + info \u2014 portable thumbnail").addOption("photo-only", "Photo only \u2014 portable thumbnail").addOption("cmds-eagle", "Original photo + info \u2014 registered desktops").addOption("cmds-eagle-photo-only", "Original photo only \u2014 registered desktops").addOption("cmds-eagle-photo-link", "Original photo linked to eagle \u2014 registered desktops").addOption("link-only", "Eagle link only \u2014 hyperlink text").setValue(this.plugin.settings.linkMode).onChange(async (value) => {
       this.plugin.settings.linkMode = value;
       await this.plugin.saveSettings();
       this.display();
     }));
-    new import_obsidian3.Setting(containerEl).setName("Thumbnail folder").setDesc("Vault folder that receives the copied thumbnails, named by Eagle item ID. Originals stay in Eagle. Used by the photo modes.").addText((text) => text.setPlaceholder("attachments/eagle").setValue(this.plugin.settings.vaultThumbnailDir).onChange(async (value) => {
+    new import_obsidian4.Setting(containerEl).setName("Thumbnail folder").setDesc("Vault folder that receives the copied thumbnails, named by Eagle item ID. Originals stay in Eagle. Used by the photo modes.").addText((text) => text.setPlaceholder("attachments/eagle").setValue(this.plugin.settings.vaultThumbnailDir).onChange(async (value) => {
       this.plugin.settings.vaultThumbnailDir = value.trim() || "attachments/eagle";
       await this.plugin.saveSettings();
     }));
-    new import_obsidian3.Setting(containerEl).setName("Hidden tag prefixes in card").setDesc("Comma-separated tag prefixes to leave out of the metadata card \u2014 they exist for tooling, not for readers.").addText((text) => text.setPlaceholder("cli-eagle:, r2:").setValue(this.plugin.settings.cardHiddenTagPrefixes.join(", ")).onChange(async (value) => {
+    new import_obsidian4.Setting(containerEl).setName("Hidden tag prefixes in card").setDesc("Comma-separated tag prefixes to leave out of the metadata card \u2014 they exist for tooling, not for readers.").addText((text) => text.setPlaceholder("cli-eagle:, r2:").setValue(this.plugin.settings.cardHiddenTagPrefixes.join(", ")).onChange(async (value) => {
       this.plugin.settings.cardHiddenTagPrefixes = value.split(",").map((prefix) => prefix.trim()).filter(Boolean);
       await this.plugin.saveSettings();
     }));
-    new import_obsidian3.Setting(containerEl).setName("Thumbnail wait timeout (ms)").setDesc("How long to wait for Eagle to generate a thumbnail before falling back to a plain deep link. Large files need more time.").addText((text) => text.setPlaceholder("10000").setValue(String(this.plugin.settings.thumbnailPollTimeoutMs)).onChange(async (value) => {
+    new import_obsidian4.Setting(containerEl).setName("Thumbnail wait timeout (ms)").setDesc("How long to wait for Eagle to generate a thumbnail before falling back to a plain deep link. Large files need more time.").addText((text) => text.setPlaceholder("10000").setValue(String(this.plugin.settings.thumbnailPollTimeoutMs)).onChange(async (value) => {
       const parsed = parseInt(value, 10);
       this.plugin.settings.thumbnailPollTimeoutMs = Number.isFinite(parsed) && parsed > 0 ? parsed : 1e4;
       await this.plugin.saveSettings();
     }));
-    new import_obsidian3.Setting(containerEl).setName("Thumbnail size warning (KB)").setDesc("Warn when a copied thumbnail exceeds this size. Eagle skips thumbnails for small images, so the original is copied instead. Warns only \u2014 never blocks.").addText((text) => text.setPlaceholder("2048").setValue(String(this.plugin.settings.thumbnailMaxKB)).onChange(async (value) => {
+    new import_obsidian4.Setting(containerEl).setName("Thumbnail size warning (KB)").setDesc("Warn when a copied thumbnail exceeds this size. Eagle skips thumbnails for small images, so the original is copied instead. Warns only \u2014 never blocks.").addText((text) => text.setPlaceholder("2048").setValue(String(this.plugin.settings.thumbnailMaxKB)).onChange(async (value) => {
       const parsed = parseInt(value, 10);
       this.plugin.settings.thumbnailMaxKB = Number.isFinite(parsed) && parsed > 0 ? parsed : 2048;
       await this.plugin.saveSettings();
     }));
-    new import_obsidian3.Setting(containerEl).setName("Remove staged copy after import").setDesc("Delete the file staged under .eagle-temp/ only after Eagle's copied original exists at its complete size. Turn off only when debugging.").addToggle((toggle) => toggle.setValue(this.plugin.settings.deleteTempAfterImport).onChange(async (value) => {
+    new import_obsidian4.Setting(containerEl).setName("Remove staged copy after import").setDesc("Delete the file staged under .eagle-temp/ only after Eagle's copied original exists at its complete size. Turn off only when debugging.").addToggle((toggle) => toggle.setValue(this.plugin.settings.deleteTempAfterImport).onChange(async (value) => {
       this.plugin.settings.deleteTempAfterImport = value;
       await this.plugin.saveSettings();
     }));
-    new import_obsidian3.Setting(containerEl).setName("Excalidraw integration").setHeading();
-    new import_obsidian3.Setting(containerEl).setName("Embed images in Excalidraw via cloud").setDesc("When you paste or drop an image onto an Excalidraw canvas, upload it to your cloud provider and embed the URL instead of saving a vault attachment. Eagle assets are resolved to the original; screenshots are uploaded as-is. Requires the Excalidraw plugin and a configured cloud provider.").addToggle((toggle) => toggle.setValue(this.plugin.settings.excalidrawIntegration).onChange(async (value) => {
+    new import_obsidian4.Setting(containerEl).setName("Excalidraw integration").setHeading();
+    new import_obsidian4.Setting(containerEl).setName("Embed images in Excalidraw via cloud").setDesc("When you paste or drop an image onto an Excalidraw canvas, upload it to your cloud provider and embed the URL instead of saving a vault attachment. Eagle assets are resolved to the original; screenshots are uploaded as-is. Requires the Excalidraw plugin and a configured cloud provider.").addToggle((toggle) => toggle.setValue(this.plugin.settings.excalidrawIntegration).onChange(async (value) => {
       this.plugin.settings.excalidrawIntegration = value;
       await this.plugin.saveSettings();
       if (value)
         this.plugin.scanAndAttachExcalidrawContainers();
     }));
-    new import_obsidian3.Setting(containerEl).setName("Also add pasted screenshots to Eagle").setDesc("When pasting a clipboard image (not already in Eagle) onto a canvas, also import it into your Eagle library (into the default folder, if set).").addToggle((toggle) => toggle.setValue(this.plugin.settings.excalidrawImportToEagle).onChange(async (value) => {
+    new import_obsidian4.Setting(containerEl).setName("Also add pasted screenshots to Eagle").setDesc("When pasting a clipboard image (not already in Eagle) onto a canvas, also import it into your Eagle library (into the default folder, if set).").addToggle((toggle) => toggle.setValue(this.plugin.settings.excalidrawImportToEagle).onChange(async (value) => {
       this.plugin.settings.excalidrawImportToEagle = value;
       await this.plugin.saveSettings();
     }));
-    new import_obsidian3.Setting(containerEl).setName("Search & embed").setHeading();
-    new import_obsidian3.Setting(containerEl).setName("Include metadata card").setDesc("Add the block metadata card when inserting an Eagle link. For embeds, use the link mode above.").addToggle((toggle) => toggle.setValue(this.plugin.settings.insertThumbnail).onChange(async (value) => {
+    new import_obsidian4.Setting(containerEl).setName("Search & embed").setHeading();
+    new import_obsidian4.Setting(containerEl).setName("Include metadata card").setDesc("Add the block metadata card when inserting an Eagle link. For embeds, use the link mode above.").addToggle((toggle) => toggle.setValue(this.plugin.settings.insertThumbnail).onChange(async (value) => {
       this.plugin.settings.insertThumbnail = value;
       await this.plugin.saveSettings();
     }));
-    new import_obsidian3.Setting(containerEl).setName("Items to pre-load for search").setDesc("How many items the search modal loads up front. Beyond this, typing falls back to Eagle's own keyword search, so nothing is unreachable. Eagle's default of 200 is too low for most libraries.").addText((text) => text.setPlaceholder("5000").setValue(String(this.plugin.settings.searchFetchLimit)).onChange(async (value) => {
+    new import_obsidian4.Setting(containerEl).setName("Items to pre-load for search").setDesc("How many items the search modal loads up front. Beyond this, typing falls back to Eagle's own keyword search, so nothing is unreachable. Eagle's default of 200 is too low for most libraries.").addText((text) => text.setPlaceholder("5000").setValue(String(this.plugin.settings.searchFetchLimit)).onChange(async (value) => {
       const parsed = Number.parseInt(value, 10);
       if (Number.isNaN(parsed) || parsed < 1)
         return;
       this.plugin.settings.searchFetchLimit = parsed;
       await this.plugin.saveSettings();
     }));
-    new import_obsidian3.Setting(containerEl).setName("Show thumbnails in search").setDesc("Show each result's preview from Eagle. Previews load as rows scroll into view; turn this off if the library is on a slow network drive.").addToggle((toggle) => toggle.setValue(this.plugin.settings.searchShowThumbnails).onChange(async (value) => {
+    new import_obsidian4.Setting(containerEl).setName("Show thumbnails in search").setDesc("Show each result's preview from Eagle. Previews load as rows scroll into view; turn this off if the library is on a slow network drive.").addToggle((toggle) => toggle.setValue(this.plugin.settings.searchShowThumbnails).onChange(async (value) => {
       this.plugin.settings.searchShowThumbnails = value;
       await this.plugin.saveSettings();
     }));
     this.renderSearchFiltersSettings(containerEl);
-    new import_obsidian3.Setting(containerEl).setName("Cloud storage provider").setHeading();
-    new import_obsidian3.Setting(containerEl).setName("Active cloud provider").setDesc("Select which cloud storage to use for image uploads").addDropdown((dropdown) => dropdown.addOption("r2", "Cloudflare R2").addOption("imghippo", "ImgHippo (free)").addOption("s3", "Amazon S3").addOption("webdav", "WebDAV (Synology/NAS)").addOption("custom", "Custom server").setValue(this.plugin.settings.activeCloudProvider).onChange(async (value) => {
+    new import_obsidian4.Setting(containerEl).setName("Cloud storage provider").setHeading();
+    new import_obsidian4.Setting(containerEl).setName("Active cloud provider").setDesc("Select which cloud storage to use for image uploads").addDropdown((dropdown) => dropdown.addOption("r2", "Cloudflare R2").addOption("imghippo", "ImgHippo (free)").addOption("s3", "Amazon S3").addOption("webdav", "WebDAV (Synology/NAS)").addOption("custom", "Custom server").setValue(this.plugin.settings.activeCloudProvider).onChange(async (value) => {
       this.plugin.settings.activeCloudProvider = value;
       await this.plugin.saveSettings();
       this.display();
     }));
     this.renderCloudProviderSettings(containerEl);
-    new import_obsidian3.Setting(containerEl).setName("Cross-platform sync").setHeading();
+    new import_obsidian4.Setting(containerEl).setName("Cross-platform sync").setHeading();
     this.renderCrossPlatformSettings(containerEl);
     containerEl.createEl("hr", { attr: { style: "margin: 24px 0; border: none; border-top: 1px solid var(--background-modifier-border);" } });
     const footerEl = containerEl.createEl("div", { attr: { style: "text-align: center; color: var(--text-muted); font-size: 12px;" } });
@@ -2245,14 +2438,14 @@ var CMDSPACEEagleSettingTab = class extends import_obsidian3.PluginSettingTab {
     }
   }
   renderR2Settings(containerEl) {
-    new import_obsidian3.Setting(containerEl).setName("Cloudflare R2").setHeading();
+    new import_obsidian4.Setting(containerEl).setName("Cloudflare R2").setHeading();
     const infoEl = containerEl.createEl("div", { cls: "setting-item-description cmds-eagle-info-block" });
     infoEl.createEl("p", { text: "Cloudflare R2 requires a Worker for uploads. Setup:" });
     const r2List = infoEl.createEl("ol");
     r2List.createEl("li", { text: "Create an R2 bucket in Cloudflare dashboard" });
     r2List.createEl("li", { text: "Deploy the Eagle cloud Worker (see plugin docs)" });
     r2List.createEl("li", { text: "Copy Worker URL and API key below" });
-    new import_obsidian3.Setting(containerEl).setName("Worker URL").setDesc("Cloudflare Worker URL (must end with .workers.dev)").addText((text) => text.setPlaceholder("https://eagle-uploader.xxx.workers.dev").setValue(this.plugin.settings.cloudProviders.r2.workerUrl).onChange(async (value) => {
+    new import_obsidian4.Setting(containerEl).setName("Worker URL").setDesc("Cloudflare Worker URL (must end with .workers.dev)").addText((text) => text.setPlaceholder("https://eagle-uploader.xxx.workers.dev").setValue(this.plugin.settings.cloudProviders.r2.workerUrl).onChange(async (value) => {
       let url = value.trim();
       if (url && !url.startsWith("http")) {
         url = "https://" + url;
@@ -2262,18 +2455,18 @@ var CMDSPACEEagleSettingTab = class extends import_obsidian3.PluginSettingTab {
       this.plugin.settings.cloudProviders.r2.enabled = !!(url && this.plugin.settings.cloudProviders.r2.apiKey);
       await this.plugin.saveSettings();
     }));
-    new import_obsidian3.Setting(containerEl).setName("API key").setDesc("Value of `API_KEY` from Cloudflare Worker variables").addText((text) => text.setPlaceholder("your-api-key-here").setValue(this.plugin.settings.cloudProviders.r2.apiKey).onChange(async (value) => {
+    new import_obsidian4.Setting(containerEl).setName("API key").setDesc("Value of `API_KEY` from Cloudflare Worker variables").addText((text) => text.setPlaceholder("your-api-key-here").setValue(this.plugin.settings.cloudProviders.r2.apiKey).onChange(async (value) => {
       this.plugin.settings.cloudProviders.r2.apiKey = value.trim();
       this.plugin.settings.cloudProviders.r2.enabled = !!(this.plugin.settings.cloudProviders.r2.workerUrl && value.trim());
       await this.plugin.saveSettings();
     }));
-    new import_obsidian3.Setting(containerEl).setName("Public URL").setDesc("R2 bucket public URL (starts with pub-)").addText((text) => text.setPlaceholder("https://pub-xxx.r2.dev").setValue(this.plugin.settings.cloudProviders.r2.publicUrl).onChange(async (value) => {
+    new import_obsidian4.Setting(containerEl).setName("Public URL").setDesc("R2 bucket public URL (starts with pub-)").addText((text) => text.setPlaceholder("https://pub-xxx.r2.dev").setValue(this.plugin.settings.cloudProviders.r2.publicUrl).onChange(async (value) => {
       this.plugin.settings.cloudProviders.r2.publicUrl = value.trim().replace(/\/$/, "");
       await this.plugin.saveSettings();
     }));
   }
   renderImgHippoSettings(containerEl) {
-    new import_obsidian3.Setting(containerEl).setName("ImgHippo (free image hosting)").setHeading();
+    new import_obsidian4.Setting(containerEl).setName("ImgHippo (free image hosting)").setHeading();
     const infoEl = containerEl.createEl("div", { cls: "setting-item-description cmds-eagle-info-block" });
     infoEl.createEl("p", { text: "ImgHippo is a free image hosting service. To get your API key:" });
     const ihList = infoEl.createEl("ol");
@@ -2285,88 +2478,88 @@ var CMDSPACEEagleSettingTab = class extends import_obsidian3.PluginSettingTab {
     ihLi2.appendText("Go to ");
     ihLi2.createEl("a", { text: "Settings page", href: "https://www.imghippo.com/settings" });
     ihList.createEl("li", { text: "Copy your API key and paste it below" });
-    new import_obsidian3.Setting(containerEl).setName("API key").setDesc("Your ImgHippo API key from the settings page").addText((text) => text.setPlaceholder("Your ImgHippo API key").setValue(this.plugin.settings.cloudProviders.imghippo.apiKey).onChange(async (value) => {
+    new import_obsidian4.Setting(containerEl).setName("API key").setDesc("Your ImgHippo API key from the settings page").addText((text) => text.setPlaceholder("Your ImgHippo API key").setValue(this.plugin.settings.cloudProviders.imghippo.apiKey).onChange(async (value) => {
       this.plugin.settings.cloudProviders.imghippo.apiKey = value.trim();
       this.plugin.settings.cloudProviders.imghippo.enabled = !!value.trim();
       await this.plugin.saveSettings();
     }));
-    new import_obsidian3.Setting(containerEl).setName("Test connection").setDesc("Verify API key is valid").addButton((button) => button.setButtonText("Test").onClick(async () => {
+    new import_obsidian4.Setting(containerEl).setName("Test connection").setDesc("Verify API key is valid").addButton((button) => button.setButtonText("Test").onClick(async () => {
       const config = this.plugin.settings.cloudProviders.imghippo;
       if (!config.apiKey) {
-        new import_obsidian3.Notice("Please enter an API key first");
+        new import_obsidian4.Notice("Please enter an API key first");
         return;
       }
-      new import_obsidian3.Notice("\u2713 ImgHippo API key configured");
+      new import_obsidian4.Notice("\u2713 ImgHippo API key configured");
     }));
   }
   renderS3Settings(containerEl) {
-    new import_obsidian3.Setting(containerEl).setName("Amazon S3").setHeading();
-    new import_obsidian3.Setting(containerEl).setName("Endpoint").setDesc("S3-compatible endpoint URL").addText((text) => text.setPlaceholder("https://s3.amazonaws.com").setValue(this.plugin.settings.cloudProviders.s3.endpoint).onChange(async (value) => {
+    new import_obsidian4.Setting(containerEl).setName("Amazon S3").setHeading();
+    new import_obsidian4.Setting(containerEl).setName("Endpoint").setDesc("S3-compatible endpoint URL").addText((text) => text.setPlaceholder("https://s3.amazonaws.com").setValue(this.plugin.settings.cloudProviders.s3.endpoint).onChange(async (value) => {
       this.plugin.settings.cloudProviders.s3.endpoint = value.trim();
       await this.plugin.saveSettings();
     }));
-    new import_obsidian3.Setting(containerEl).setName("Region").addText((text) => text.setPlaceholder("us-east-1").setValue(this.plugin.settings.cloudProviders.s3.region).onChange(async (value) => {
+    new import_obsidian4.Setting(containerEl).setName("Region").addText((text) => text.setPlaceholder("us-east-1").setValue(this.plugin.settings.cloudProviders.s3.region).onChange(async (value) => {
       this.plugin.settings.cloudProviders.s3.region = value.trim();
       await this.plugin.saveSettings();
     }));
-    new import_obsidian3.Setting(containerEl).setName("Bucket").addText((text) => text.setPlaceholder("my-bucket").setValue(this.plugin.settings.cloudProviders.s3.bucket).onChange(async (value) => {
+    new import_obsidian4.Setting(containerEl).setName("Bucket").addText((text) => text.setPlaceholder("my-bucket").setValue(this.plugin.settings.cloudProviders.s3.bucket).onChange(async (value) => {
       this.plugin.settings.cloudProviders.s3.bucket = value.trim();
       await this.plugin.saveSettings();
     }));
-    new import_obsidian3.Setting(containerEl).setName("Access key ID").addText((text) => text.setValue(this.plugin.settings.cloudProviders.s3.accessKeyId).onChange(async (value) => {
+    new import_obsidian4.Setting(containerEl).setName("Access key ID").addText((text) => text.setValue(this.plugin.settings.cloudProviders.s3.accessKeyId).onChange(async (value) => {
       this.plugin.settings.cloudProviders.s3.accessKeyId = value.trim();
       await this.plugin.saveSettings();
     }));
-    new import_obsidian3.Setting(containerEl).setName("Secret access key").addText((text) => text.setValue(this.plugin.settings.cloudProviders.s3.secretAccessKey).onChange(async (value) => {
+    new import_obsidian4.Setting(containerEl).setName("Secret access key").addText((text) => text.setValue(this.plugin.settings.cloudProviders.s3.secretAccessKey).onChange(async (value) => {
       this.plugin.settings.cloudProviders.s3.secretAccessKey = value.trim();
       this.plugin.settings.cloudProviders.s3.enabled = !!(this.plugin.settings.cloudProviders.s3.endpoint && this.plugin.settings.cloudProviders.s3.accessKeyId && value.trim());
       await this.plugin.saveSettings();
     }));
-    new import_obsidian3.Setting(containerEl).setName("Public URL (optional)").setDesc("Custom public URL for accessing uploaded files").addText((text) => text.setPlaceholder("https://cdn.example.com").setValue(this.plugin.settings.cloudProviders.s3.publicUrl).onChange(async (value) => {
+    new import_obsidian4.Setting(containerEl).setName("Public URL (optional)").setDesc("Custom public URL for accessing uploaded files").addText((text) => text.setPlaceholder("https://cdn.example.com").setValue(this.plugin.settings.cloudProviders.s3.publicUrl).onChange(async (value) => {
       this.plugin.settings.cloudProviders.s3.publicUrl = value.trim();
       await this.plugin.saveSettings();
     }));
   }
   renderWebDAVSettings(containerEl) {
-    new import_obsidian3.Setting(containerEl).setName("WebDAV").setHeading();
+    new import_obsidian4.Setting(containerEl).setName("WebDAV").setHeading();
     containerEl.createEl("p", {
       text: "Works with Synology NAS, Nextcloud, ownCloud, or any WebDAV server.",
       cls: "setting-item-description"
     });
-    new import_obsidian3.Setting(containerEl).setName("Server URL").addText((text) => text.setPlaceholder("https://nas.example.com/webdav").setValue(this.plugin.settings.cloudProviders.webdav.serverUrl).onChange(async (value) => {
+    new import_obsidian4.Setting(containerEl).setName("Server URL").addText((text) => text.setPlaceholder("https://nas.example.com/webdav").setValue(this.plugin.settings.cloudProviders.webdav.serverUrl).onChange(async (value) => {
       this.plugin.settings.cloudProviders.webdav.serverUrl = value.trim();
       await this.plugin.saveSettings();
     }));
-    new import_obsidian3.Setting(containerEl).setName("Username").addText((text) => text.setValue(this.plugin.settings.cloudProviders.webdav.username).onChange(async (value) => {
+    new import_obsidian4.Setting(containerEl).setName("Username").addText((text) => text.setValue(this.plugin.settings.cloudProviders.webdav.username).onChange(async (value) => {
       this.plugin.settings.cloudProviders.webdav.username = value.trim();
       await this.plugin.saveSettings();
     }));
-    new import_obsidian3.Setting(containerEl).setName("Password").addText((text) => text.setValue(this.plugin.settings.cloudProviders.webdav.password).onChange(async (value) => {
+    new import_obsidian4.Setting(containerEl).setName("Password").addText((text) => text.setValue(this.plugin.settings.cloudProviders.webdav.password).onChange(async (value) => {
       this.plugin.settings.cloudProviders.webdav.password = value;
       this.plugin.settings.cloudProviders.webdav.enabled = !!(this.plugin.settings.cloudProviders.webdav.serverUrl && this.plugin.settings.cloudProviders.webdav.username && value);
       await this.plugin.saveSettings();
     }));
-    new import_obsidian3.Setting(containerEl).setName("Upload path").setDesc("Directory path for uploads").addText((text) => text.setPlaceholder("/eagle-uploads").setValue(this.plugin.settings.cloudProviders.webdav.uploadPath).onChange(async (value) => {
+    new import_obsidian4.Setting(containerEl).setName("Upload path").setDesc("Directory path for uploads").addText((text) => text.setPlaceholder("/eagle-uploads").setValue(this.plugin.settings.cloudProviders.webdav.uploadPath).onChange(async (value) => {
       this.plugin.settings.cloudProviders.webdav.uploadPath = value.trim() || "/eagle-uploads";
       await this.plugin.saveSettings();
     }));
-    new import_obsidian3.Setting(containerEl).setName("Public URL").setDesc("Public URL prefix for accessing uploaded files").addText((text) => text.setPlaceholder("https://public.example.com").setValue(this.plugin.settings.cloudProviders.webdav.publicUrl).onChange(async (value) => {
+    new import_obsidian4.Setting(containerEl).setName("Public URL").setDesc("Public URL prefix for accessing uploaded files").addText((text) => text.setPlaceholder("https://public.example.com").setValue(this.plugin.settings.cloudProviders.webdav.publicUrl).onChange(async (value) => {
       this.plugin.settings.cloudProviders.webdav.publicUrl = value.trim();
       await this.plugin.saveSettings();
     }));
   }
   renderCustomSettings(containerEl) {
-    new import_obsidian3.Setting(containerEl).setName("Custom server").setHeading();
+    new import_obsidian4.Setting(containerEl).setName("Custom server").setHeading();
     containerEl.createEl("p", {
       text: 'Configure a custom upload endpoint. Server should accept multipart/form-data with "file" field.',
       cls: "setting-item-description"
     });
-    new import_obsidian3.Setting(containerEl).setName("Upload URL").addText((text) => text.setPlaceholder("https://your-server.com/upload").setValue(this.plugin.settings.cloudProviders.custom.uploadUrl).onChange(async (value) => {
+    new import_obsidian4.Setting(containerEl).setName("Upload URL").addText((text) => text.setPlaceholder("https://your-server.com/upload").setValue(this.plugin.settings.cloudProviders.custom.uploadUrl).onChange(async (value) => {
       this.plugin.settings.cloudProviders.custom.uploadUrl = value.trim();
       this.plugin.settings.cloudProviders.custom.enabled = !!value.trim();
       await this.plugin.saveSettings();
     }));
-    new import_obsidian3.Setting(containerEl).setName("Public URL").setDesc("Base URL for accessing uploaded files").addText((text) => text.setPlaceholder("https://cdn.your-server.com").setValue(this.plugin.settings.cloudProviders.custom.publicUrl).onChange(async (value) => {
+    new import_obsidian4.Setting(containerEl).setName("Public URL").setDesc("Base URL for accessing uploaded files").addText((text) => text.setPlaceholder("https://cdn.your-server.com").setValue(this.plugin.settings.cloudProviders.custom.publicUrl).onChange(async (value) => {
       this.plugin.settings.cloudProviders.custom.publicUrl = value.trim();
       await this.plugin.saveSettings();
     }));
@@ -2497,7 +2690,7 @@ var CMDSPACEEagleSettingTab = class extends import_obsidian3.PluginSettingTab {
     const infoEl = containerEl.createEl("div", { cls: "setting-item-description cmds-eagle-info-block" });
     infoEl.createEl("p", { text: "Enable this to use the same vault on multiple computers (macOS/Windows)." });
     infoEl.createEl("p", { text: "File paths will be automatically converted based on the current computer.", cls: "cmds-eagle-muted" });
-    new import_obsidian3.Setting(containerEl).setName("Enable cross-platform path conversion").setDesc("Convert file:// paths between registered computers").addToggle((toggle) => toggle.setValue(this.plugin.settings.enableCrossPlatform).onChange(async (value) => {
+    new import_obsidian4.Setting(containerEl).setName("Enable cross-platform path conversion").setDesc("Convert file:// paths between registered computers").addToggle((toggle) => toggle.setValue(this.plugin.settings.enableCrossPlatform).onChange(async (value) => {
       this.plugin.settings.enableCrossPlatform = value;
       await this.plugin.saveSettings();
       this.display();
@@ -2505,22 +2698,22 @@ var CMDSPACEEagleSettingTab = class extends import_obsidian3.PluginSettingTab {
     if (!this.plugin.settings.enableCrossPlatform) {
       return;
     }
-    new import_obsidian3.Setting(containerEl).setName("Auto-convert paths on file open").setDesc("Automatically convert cross-platform paths when opening a note").addToggle((toggle) => toggle.setValue(this.plugin.settings.autoConvertCrossPlatformPaths).onChange(async (value) => {
+    new import_obsidian4.Setting(containerEl).setName("Auto-convert paths on file open").setDesc("Automatically convert cross-platform paths when opening a note").addToggle((toggle) => toggle.setValue(this.plugin.settings.autoConvertCrossPlatformPaths).onChange(async (value) => {
       this.plugin.settings.autoConvertCrossPlatformPaths = value;
       await this.plugin.saveSettings();
     }));
-    new import_obsidian3.Setting(containerEl).setName("Conversion mode").setDesc("Render-only remaps images as they are displayed and never edits the note \u2014 safe when several machines share the vault. Modify source rewrites the note itself.").addDropdown((dropdown) => dropdown.addOption("render-only", "Render only (recommended)").addOption("modify-source", "Modify note source").setValue(this.plugin.settings.crossPlatformConversionMode).onChange(async (value) => {
+    new import_obsidian4.Setting(containerEl).setName("Conversion mode").setDesc("Render-only remaps images as they are displayed and never edits the note \u2014 safe when several machines share the vault. Modify source rewrites the note itself.").addDropdown((dropdown) => dropdown.addOption("render-only", "Render only (recommended)").addOption("modify-source", "Modify note source").setValue(this.plugin.settings.crossPlatformConversionMode).onChange(async (value) => {
       this.plugin.settings.crossPlatformConversionMode = value;
       await this.plugin.saveSettings();
     }));
     const currentPlatform = process.platform;
     const currentUsername = this.detectCurrentUsername();
-    new import_obsidian3.Setting(containerEl).setName("Add current computer").setDesc(`Detected: ${currentPlatform === "darwin" ? "macOS" : "Windows"} / ${currentUsername}`).addButton((button) => button.setButtonText("Add").onClick(async () => {
+    new import_obsidian4.Setting(containerEl).setName("Add current computer").setDesc(`Detected: ${currentPlatform === "darwin" ? "macOS" : "Windows"} / ${currentUsername}`).addButton((button) => button.setButtonText("Add").onClick(async () => {
       const existingIndex = this.plugin.settings.computers.findIndex(
         (c) => c.platform === currentPlatform && c.username === currentUsername
       );
       if (existingIndex >= 0) {
-        new import_obsidian3.Notice("This computer is already registered");
+        new import_obsidian4.Notice("This computer is already registered");
         return;
       }
       const newProfile = {
@@ -2540,7 +2733,7 @@ var CMDSPACEEagleSettingTab = class extends import_obsidian3.PluginSettingTab {
       this.plugin.settings.computers.push(newProfile);
       await this.plugin.saveSettings();
       this.display();
-      new import_obsidian3.Notice("Current computer added");
+      new import_obsidian4.Notice("Current computer added");
     }));
     if (this.plugin.settings.computers.length > 0) {
       const listContainer = containerEl.createDiv({ cls: "cmdspace-eagle-computer-list" });
@@ -2586,7 +2779,7 @@ var CMDSPACEEagleSettingTab = class extends import_obsidian3.PluginSettingTab {
           void (async () => {
             const value = rootInput.value.trim();
             if (value && !isAbsolutePath(value)) {
-              new import_obsidian3.Notice("Enter an absolute path: /Volumes/\u2026, Z:\\\u2026 or \\\\NAS\\share\\\u2026");
+              new import_obsidian4.Notice("Enter an absolute path: /Volumes/\u2026, Z:\\\u2026 or \\\\NAS\\share\\\u2026");
               rootInput.value = profileLibraryRoot(computer) || "";
               return;
             }
@@ -2612,7 +2805,7 @@ var CMDSPACEEagleSettingTab = class extends import_obsidian3.PluginSettingTab {
               }
               await this.plugin.saveSettings();
               this.display();
-              new import_obsidian3.Notice(`Now treating "${computer.name}" as this computer`);
+              new import_obsidian4.Notice(`Now treating "${computer.name}" as this computer`);
             })();
           });
         }
@@ -2621,7 +2814,7 @@ var CMDSPACEEagleSettingTab = class extends import_obsidian3.PluginSettingTab {
             this.plugin.settings.computers = this.plugin.settings.computers.filter((c) => c.id !== computer.id);
             await this.plugin.saveSettings();
             this.display();
-            new import_obsidian3.Notice("Computer removed");
+            new import_obsidian4.Notice("Computer removed");
           })();
         });
       }
@@ -2649,7 +2842,7 @@ var CMDSPACEEagleSettingTab = class extends import_obsidian3.PluginSettingTab {
 };
 
 // src/cloud-providers.ts
-var import_obsidian4 = require("obsidian");
+var import_obsidian5 = require("obsidian");
 function getMimeType2(ext) {
   const MIME_TYPES2 = {
     "jpg": "image/jpeg",
@@ -2946,7 +3139,7 @@ Content-Type: ${mimeType}\r
       body.set(head, 0);
       body.set(fileBuffer, head.length);
       body.set(tail, head.length + fileBuffer.length);
-      const response = await (0, import_obsidian4.requestUrl)({
+      const response = await (0, import_obsidian5.requestUrl)({
         url: this.API_URL,
         method: "POST",
         contentType: `multipart/form-data; boundary=${boundary}`,
@@ -3083,11 +3276,12 @@ var CAPTURABLE_IMAGE_TYPES = /* @__PURE__ */ new Set([
   "image/heif",
   "image/avif"
 ]);
-var CMDSPACELinkEagle = class extends import_obsidian5.Plugin {
+var CMDSPACELinkEagle = class extends import_obsidian6.Plugin {
   constructor() {
     super(...arguments);
     this.lastModifiedFile = null;
     this.attachedExcalidrawContainers = /* @__PURE__ */ new WeakSet();
+    this.portableSeen = /* @__PURE__ */ new WeakMap();
     this.renameLookups = /* @__PURE__ */ new Map();
     /**
      * Stored profiles whose library is gone, as of the last scan. Held in memory
@@ -3119,7 +3313,7 @@ var CMDSPACELinkEagle = class extends import_obsidian5.Plugin {
       callback: async () => {
         const active = await this.api.getActiveLibrary();
         if (!active) {
-          new import_obsidian5.Notice("Eagle is not running");
+          new import_obsidian6.Notice("Eagle is not running");
           return;
         }
         await this.profileForActiveLibrary();
@@ -3178,6 +3372,42 @@ var CMDSPACELinkEagle = class extends import_obsidian5.Plugin {
       callback: async () => {
         await this.verifyEagleLinks();
       }
+    });
+    this.addCommand({
+      id: "asset-health",
+      name: "Check Eagle asset health across the vault",
+      callback: async () => {
+        const roots = this.settings.libraries.map((lib) => lib.path);
+        const active = await this.api.getLibraryPath();
+        if (active)
+          roots.push(active);
+        const known = new Set(roots.map((path) => this.libraryKey(path)));
+        new AssetBrowser(this.app, (ref) => this.inspectAsset(ref, known)).open();
+      }
+    });
+    this.addCommand({
+      id: "asset-backlinks",
+      name: "Find Eagle image backlinks",
+      editorCallback: (editor, view) => {
+        var _a;
+        if (!view.file)
+          return;
+        const refs = parseEagleReferences(sourceForAssetScan(editor.getValue()));
+        if (!refs.length) {
+          new import_obsidian6.Notice("No Eagle references in this note");
+          return;
+        }
+        const cursorId = (_a = parseEagleReferences(editor.getLine(editor.getCursor().line))[0]) == null ? void 0 : _a.id;
+        const ids = refs.map((ref) => ref.id);
+        if (cursorId && ids.includes(cursorId))
+          ids.unshift(...ids.splice(ids.indexOf(cursorId), 1));
+        new AssetBrowser(this.app, () => Promise.resolve("unverified"), { ids, note: view.file.path }).open();
+      }
+    });
+    this.addCommand({
+      id: "set-capture-rule",
+      name: "Route captures from this note folder to Eagle",
+      callback: () => this.addCaptureRule()
     });
     this.registerEvent(
       this.app.workspace.on("editor-paste", (evt, editor) => {
@@ -3324,7 +3554,7 @@ var CMDSPACELinkEagle = class extends import_obsidian5.Plugin {
       return void 0;
     const resolved = resolveDefaultFolder(await this.getFlatFolders(), profile);
     if (!resolved) {
-      new import_obsidian5.Notice(
+      new import_obsidian6.Notice(
         `Eagle folder "${profile.defaultFolderPath || profile.defaultFolderId}" no longer exists in ${profile.name} \u2014 importing to the library root`
       );
       return void 0;
@@ -3347,7 +3577,7 @@ var CMDSPACELinkEagle = class extends import_obsidian5.Plugin {
    * So the dismissal path must yield a tick before reporting "cancelled",
    * otherwise it fires first and cancels every successful selection.
    */
-  promptForFolder(folders, title) {
+  promptForFolder(folders, title, existingOnly = false) {
     return new Promise((resolve) => {
       let settled = false;
       const settle = (choice) => {
@@ -3356,7 +3586,7 @@ var CMDSPACELinkEagle = class extends import_obsidian5.Plugin {
         settled = true;
         resolve(choice);
       };
-      const modal = new EagleFolderModal(this.app, folders, (choice) => settle(choice), { title });
+      const modal = new EagleFolderModal(this.app, folders, (choice) => settle(choice), { title, allowCreate: !existingOnly, allowRoot: !existingOnly });
       modal.onClosed = () => window.setTimeout(() => settle(null), 0);
       modal.open();
     });
@@ -3383,21 +3613,47 @@ var CMDSPACELinkEagle = class extends import_obsidian5.Plugin {
     }
     const created = await this.api.createFolder(choice.newFolderName, choice.parentId || void 0);
     if (!created) {
-      new import_obsidian5.Notice(`Could not create Eagle folder "${choice.newFolderName}" \u2014 importing to the library root`);
+      new import_obsidian6.Notice(`Could not create Eagle folder "${choice.newFolderName}" \u2014 importing to the library root`);
       return void 0;
     }
-    new import_obsidian5.Notice(`Created Eagle folder "${choice.folderPath}"`);
+    new import_obsidian6.Notice(`Created Eagle folder "${choice.folderPath}"`);
     return created.id;
+  }
+  async addCaptureRule() {
+    const note = this.app.workspace.getActiveFile();
+    if (!(note == null ? void 0 : note.parent) || note.extension !== "md") {
+      new import_obsidian6.Notice("Open a Markdown note first");
+      return;
+    }
+    const vaultFolder = note.parent.path;
+    const active = await this.api.getActiveLibrary();
+    if (!active) {
+      new import_obsidian6.Notice("Open the destination library in Eagle first");
+      return;
+    }
+    const folders = await this.getFlatFolders();
+    if (!folders.length) {
+      new import_obsidian6.Notice("No folders available in the open library");
+      return;
+    }
+    const picked = await this.promptForFolder(folders, `${vaultFolder} \u2192 ${active.name}`, true);
+    if (!(picked == null ? void 0 : picked.folderId))
+      return;
+    const library = normalizeLibraryPath(active.path);
+    const previous = this.settings.captureRules.filter((rule) => rule.vaultFolder !== vaultFolder || rule.library !== library);
+    this.settings.captureRules = [...previous, { vaultFolder, library, folderId: picked.folderId, folderName: picked.folderPath }];
+    await this.saveSettings();
+    new import_obsidian6.Notice(`${vaultFolder} \u2192 ${active.name} / ${picked.folderPath}`);
   }
   /**
    * Run an import against the configured target library, switching Eagle if
    * needed and switching back afterwards. Returns null when the user cancels a
    * prompt or the target could not be reached.
    */
-  async runInTargetLibrary(fn) {
+  async runInTargetLibrary(fn, captureNote) {
     const active = await this.api.getActiveLibrary();
     if (!active) {
-      new import_obsidian5.Notice("Eagle is not running");
+      new import_obsidian6.Notice("Eagle is not running");
       return null;
     }
     let targetPath = active.path;
@@ -3411,7 +3667,7 @@ var CMDSPACELinkEagle = class extends import_obsidian5.Plugin {
     }
     const mustSwitch = targetPath !== active.path;
     if (mustSwitch) {
-      const notice = new import_obsidian5.Notice(`Switching Eagle to ${libraryNameFromPath(targetPath)}\u2026`, 0);
+      const notice = new import_obsidian6.Notice(`Switching Eagle to ${libraryNameFromPath(targetPath)}\u2026`, 0);
       const result = await this.api.switchLibrary(targetPath, {
         timeoutMs: this.settings.librarySwitchTimeoutMs
       });
@@ -3422,11 +3678,20 @@ var CMDSPACELinkEagle = class extends import_obsidian5.Plugin {
     }
     try {
       let folderId;
+      const routed = captureNote && captureFolder(captureNote, targetPath, this.settings.captureRules);
       if (this.settings.folderTargetMode === "ask") {
         const choice = await this.promptForFolder(await this.getFlatFolders(), "Import into Eagle folder\u2026");
         if (!choice)
           return null;
         folderId = await this.materializeFolderChoice(choice);
+      } else if (routed) {
+        const folders = await this.getFlatFolders();
+        const now = await this.api.getActiveLibrary();
+        if (!now || normalizeLibraryPath(now.path) !== normalizeLibraryPath(targetPath) || !folders.some((folder) => folder.id === routed)) {
+          new import_obsidian6.Notice("Capture destination unavailable. Check the rule and library before retrying.");
+          return null;
+        }
+        folderId = routed;
       } else if (this.settings.folderTargetMode === "library-default") {
         const profile = await this.profileForActiveLibrary();
         folderId = profile ? await this.resolveFolderForProfile(profile) : void 0;
@@ -3456,7 +3721,7 @@ var CMDSPACELinkEagle = class extends import_obsidian5.Plugin {
    * Returning null aborts; returning a value continues the import.
    */
   onLibrarySwitchFailed(targetPath, activePath, error) {
-    new import_obsidian5.Notice(
+    new import_obsidian6.Notice(
       `Could not open ${libraryNameFromPath(targetPath)} in Eagle \u2014 import cancelled. ${error != null ? error : ""}`.trim(),
       8e3
     );
@@ -3531,6 +3796,7 @@ var CMDSPACELinkEagle = class extends import_obsidian5.Plugin {
   forgetLibraryProfile(libraryPath) {
     const target = normalizeLibraryPath(libraryPath);
     this.settings.libraries = removeLibraryProfile(this.settings.libraries, target);
+    this.settings.captureRules = this.settings.captureRules.filter((rule) => rule.library !== target);
     this.missingLibraries = this.missingLibraries.filter((path) => path !== target);
     if (normalizeLibraryPath(this.settings.defaultLibraryPath) === target) {
       this.settings.defaultLibraryPath = "";
@@ -3556,13 +3822,13 @@ var CMDSPACELinkEagle = class extends import_obsidian5.Plugin {
   async foldersForLibrary(libraryPath) {
     const active = await this.api.getActiveLibrary();
     if (!active) {
-      new import_obsidian5.Notice("Eagle is not running");
+      new import_obsidian6.Notice("Eagle is not running");
       return null;
     }
     if (active.path === libraryPath) {
       return this.getFlatFolders();
     }
-    const notice = new import_obsidian5.Notice(`Opening ${libraryNameFromPath(libraryPath)} in Eagle\u2026`, 0);
+    const notice = new import_obsidian6.Notice(`Opening ${libraryNameFromPath(libraryPath)} in Eagle\u2026`, 0);
     const switched = await this.api.switchLibrary(libraryPath, {
       timeoutMs: this.settings.librarySwitchTimeoutMs
     });
@@ -3602,7 +3868,7 @@ var CMDSPACELinkEagle = class extends import_obsidian5.Plugin {
       defaultFolderPath: folderPath
     });
     await this.saveSettings();
-    new import_obsidian5.Notice(`${profile.name} \u2192 ${folderPath || "library root"}`);
+    new import_obsidian6.Notice(`${profile.name} \u2192 ${folderPath || "library root"}`);
     return true;
   }
   async clearDefaultFolderForLibrary(libraryPath) {
@@ -3657,19 +3923,19 @@ var CMDSPACELinkEagle = class extends import_obsidian5.Plugin {
     }
     const active = await this.api.getActiveLibrary();
     if (!active) {
-      new import_obsidian5.Notice("Eagle is not running");
+      new import_obsidian6.Notice("Eagle is not running");
       return;
     }
     const picked = await this.promptForLibrary(this.settings.libraries, active.path);
     if (!picked || picked.path === active.path)
       return;
-    const notice = new import_obsidian5.Notice(`Switching Eagle to ${picked.name}\u2026`, 0);
+    const notice = new import_obsidian6.Notice(`Switching Eagle to ${picked.name}\u2026`, 0);
     const result = await this.api.switchLibrary(picked.path, {
       timeoutMs: this.settings.librarySwitchTimeoutMs
     });
     notice.hide();
     if (result.success) {
-      new import_obsidian5.Notice(`Eagle is now on ${picked.name}`);
+      new import_obsidian6.Notice(`Eagle is now on ${picked.name}`);
     } else {
       this.onLibrarySwitchFailed(picked.path, active.path, result.error);
     }
@@ -3694,16 +3960,16 @@ var CMDSPACELinkEagle = class extends import_obsidian5.Plugin {
     const clipboardText = await navigator.clipboard.readText();
     const parsed = parseEagleUrl(clipboardText.trim());
     if (!parsed || parsed.type !== "item") {
-      new import_obsidian5.Notice("Clipboard does not contain a valid Eagle item URL");
+      new import_obsidian6.Notice("Clipboard does not contain a valid Eagle item URL");
       return;
     }
     const item = await this.api.getItemInfo(parsed.id);
     if (!item) {
-      new import_obsidian5.Notice("Could not fetch item info from Eagle");
+      new import_obsidian6.Notice("Could not fetch item info from Eagle");
       return;
     }
     void this.insertItemLink(editor, item);
-    new import_obsidian5.Notice(`Inserted link to: ${item.name}`);
+    new import_obsidian6.Notice(`Inserted link to: ${item.name}`);
   }
   async insertItemLink(editor, item) {
     var _a, _b;
@@ -3769,23 +4035,23 @@ ${item.annotation ? `> | **Annotation** | ${item.annotation} |
   async refreshCurrentNoteMetadata() {
     const activeFile = this.app.workspace.getActiveFile();
     if (!activeFile) {
-      new import_obsidian5.Notice("No active file");
+      new import_obsidian6.Notice("No active file");
       return;
     }
     const content = await this.app.vault.read(activeFile);
     const eagleLinks = this.extractEagleLinks(content);
     if (eagleLinks.length === 0) {
-      new import_obsidian5.Notice("No Eagle links found in current note");
+      new import_obsidian6.Notice("No Eagle links found in current note");
       return;
     }
-    new import_obsidian5.Notice(`Found ${eagleLinks.length} Eagle links. Refreshing...`);
+    new import_obsidian6.Notice(`Found ${eagleLinks.length} Eagle links. Refreshing...`);
     for (const id of eagleLinks) {
       const item = await this.api.getItemInfo(id);
       if (item) {
         console.debug(`[CMDS Eagle] Refreshed: ${item.name}`);
       }
     }
-    new import_obsidian5.Notice("Eagle metadata refreshed");
+    new import_obsidian6.Notice("Eagle metadata refreshed");
   }
   extractEagleLinks(content) {
     const regex = /eagle:\/\/item\/([A-Z0-9]+)/gi;
@@ -3800,7 +4066,7 @@ ${item.annotation ? `> | **Annotation** | ${item.annotation} |
     var _a;
     const activeFile = this.app.workspace.getActiveFile();
     if (!activeFile) {
-      new import_obsidian5.Notice("No active file");
+      new import_obsidian6.Notice("No active file");
       return;
     }
     const metadata = this.app.metadataCache.getFileCache(activeFile);
@@ -3808,7 +4074,7 @@ ${item.annotation ? `> | **Annotation** | ${item.annotation} |
     const content = await this.app.vault.read(activeFile);
     const eagleLinks = this.extractEagleLinks(content);
     if (eagleLinks.length === 0) {
-      new import_obsidian5.Notice("No Eagle links found in current note");
+      new import_obsidian6.Notice("No Eagle links found in current note");
       return;
     }
     let updated = 0;
@@ -3817,18 +4083,18 @@ ${item.annotation ? `> | **Annotation** | ${item.annotation} |
       if (success)
         updated++;
     }
-    new import_obsidian5.Notice(`Synced tags to ${updated}/${eagleLinks.length} Eagle items`);
+    new import_obsidian6.Notice(`Synced tags to ${updated}/${eagleLinks.length} Eagle items`);
   }
   async syncTagsFromEagle() {
     const activeFile = this.app.workspace.getActiveFile();
     if (!activeFile) {
-      new import_obsidian5.Notice("No active file");
+      new import_obsidian6.Notice("No active file");
       return;
     }
     const content = await this.app.vault.read(activeFile);
     const eagleLinks = this.extractEagleLinks(content);
     if (eagleLinks.length === 0) {
-      new import_obsidian5.Notice("No Eagle links found in current note");
+      new import_obsidian6.Notice("No Eagle links found in current note");
       return;
     }
     const allTags = /* @__PURE__ */ new Set();
@@ -3839,24 +4105,24 @@ ${item.annotation ? `> | **Annotation** | ${item.annotation} |
       }
     }
     if (allTags.size === 0) {
-      new import_obsidian5.Notice("No tags found in linked Eagle items");
+      new import_obsidian6.Notice("No tags found in linked Eagle items");
       return;
     }
     await this.app.fileManager.processFrontMatter(activeFile, (frontmatter) => {
       const existingTags = frontmatter.tags || [];
       frontmatter.tags = [.../* @__PURE__ */ new Set([...existingTags, ...allTags])];
     });
-    new import_obsidian5.Notice(`Added ${allTags.size} tags from Eagle items`);
+    new import_obsidian6.Notice(`Added ${allTags.size} tags from Eagle items`);
   }
   async captureUrlToEagle(editor) {
     const clipboardText = await navigator.clipboard.readText();
     if (!clipboardText.startsWith("http://") && !clipboardText.startsWith("https://")) {
-      new import_obsidian5.Notice("Clipboard does not contain a valid URL");
+      new import_obsidian6.Notice("Clipboard does not contain a valid URL");
       return;
     }
     const connected = await this.api.isConnected();
     if (!connected) {
-      new import_obsidian5.Notice("Eagle is not running");
+      new import_obsidian6.Notice("Eagle is not running");
       return;
     }
     const name = `Captured from Obsidian - ${new Date().toISOString()}`;
@@ -3866,10 +4132,10 @@ ${item.annotation ? `> | **Annotation** | ${item.annotation} |
       folderId
     }));
     if (success) {
-      new import_obsidian5.Notice("URL captured to Eagle");
+      new import_obsidian6.Notice("URL captured to Eagle");
       editor.replaceSelection(`[Captured: ${clipboardText}]`);
     } else {
-      new import_obsidian5.Notice("Failed to capture URL to Eagle");
+      new import_obsidian6.Notice("Failed to capture URL to Eagle");
     }
   }
   async openEagleItemUnderCursor(editor) {
@@ -3877,7 +4143,7 @@ ${item.annotation ? `> | **Annotation** | ${item.annotation} |
     const line = editor.getLine(cursor.line);
     const match = line.match(/eagle:\/\/item\/([A-Z0-9]+)/i);
     if (!match) {
-      new import_obsidian5.Notice("No Eagle link found on current line");
+      new import_obsidian6.Notice("No Eagle link found on current line");
       return;
     }
     const url = `eagle://item/${match[1]}`;
@@ -3905,39 +4171,39 @@ ${item.annotation ? `> | **Annotation** | ${item.annotation} |
       }
     }
     if (!itemId && !directFilePath) {
-      new import_obsidian5.Notice("Clipboard does not contain a valid Eagle URL or file path.\nSupported: eagle://item/ID, localhost URL, or Eagle library path");
+      new import_obsidian6.Notice("Clipboard does not contain a valid Eagle URL or file path.\nSupported: eagle://item/ID, localhost URL, or Eagle library path");
       return;
     }
     const provider = this.getActiveCloudProvider();
     if (!provider) {
-      new import_obsidian5.Notice("No cloud provider configured. Check settings.");
+      new import_obsidian6.Notice("No cloud provider configured. Check settings.");
       return;
     }
     if (itemId) {
       const item = await this.api.getItemInfo(itemId);
       if (!item) {
-        new import_obsidian5.Notice("Could not fetch item info from Eagle");
+        new import_obsidian6.Notice("Could not fetch item info from Eagle");
         return;
       }
       if (hasR2Upload(item)) {
         const cloudUrl = this.api.getCloudUrl(item);
-        new import_obsidian5.Notice(`Already uploaded: ${cloudUrl}`);
+        new import_obsidian6.Notice(`Already uploaded: ${cloudUrl}`);
         if (cloudUrl) {
           await navigator.clipboard.writeText(cloudUrl);
         }
         return;
       }
-      new import_obsidian5.Notice(`Uploading ${item.name} to cloud...`);
+      new import_obsidian6.Notice(`Uploading ${item.name} to cloud...`);
       const filePath = await this.api.getOriginalFilePath(item);
       if (!filePath) {
-        new import_obsidian5.Notice("Could not get file path from Eagle");
+        new import_obsidian6.Notice("Could not get file path from Eagle");
         return;
       }
       const filename = `${item.name}.${item.ext}`;
       const mimeType = getMimeType2(item.ext);
       const result = await provider.upload(filePath, filename, mimeType);
       if (result.success && result.publicUrl) {
-        new import_obsidian5.Notice(`Uploaded! Cloud URL copied to clipboard`);
+        new import_obsidian6.Notice(`Uploaded! Cloud URL copied to clipboard`);
         await navigator.clipboard.writeText(result.publicUrl);
         const markdown = `![${filename}](${result.publicUrl})`;
         editor.replaceSelection(markdown);
@@ -3951,21 +4217,21 @@ ${item.annotation ? `> | **Annotation** | ${item.annotation} |
         }
         await this.api.updateItem(item.id, { tags: newTags });
       } else {
-        new import_obsidian5.Notice(`Upload failed: ${result.error}`);
+        new import_obsidian6.Notice(`Upload failed: ${result.error}`);
       }
     } else if (directFilePath) {
       const filename = directFilePath.split("/").pop() || "image";
       const ext = getExtFromFilename(filename);
       const mimeType = getMimeType2(ext);
-      new import_obsidian5.Notice(`Uploading ${filename} to cloud...`);
+      new import_obsidian6.Notice(`Uploading ${filename} to cloud...`);
       const result = await provider.upload(directFilePath, filename, mimeType);
       if (result.success && result.publicUrl) {
-        new import_obsidian5.Notice(`Uploaded! Cloud URL copied to clipboard`);
+        new import_obsidian6.Notice(`Uploaded! Cloud URL copied to clipboard`);
         await navigator.clipboard.writeText(result.publicUrl);
         const markdown = `![${filename}](${result.publicUrl})`;
         editor.replaceSelection(markdown);
       } else {
-        new import_obsidian5.Notice(`Upload failed: ${result.error}`);
+        new import_obsidian6.Notice(`Upload failed: ${result.error}`);
       }
     }
   }
@@ -3991,34 +4257,34 @@ ${item.annotation ? `> | **Annotation** | ${item.annotation} |
       }
     }
     if (!itemId && !directFilePath) {
-      new import_obsidian5.Notice("Clipboard does not contain a valid Eagle URL or file path");
+      new import_obsidian6.Notice("Clipboard does not contain a valid Eagle URL or file path");
       return;
     }
     const provider = this.getActiveCloudProvider();
     if (!provider) {
-      new import_obsidian5.Notice("No cloud provider configured. Check settings.");
+      new import_obsidian6.Notice("No cloud provider configured. Check settings.");
       return;
     }
     const providerName = this.getActiveCloudProviderName();
     if (itemId) {
       const item = await this.api.getItemInfo(itemId);
       if (!item) {
-        new import_obsidian5.Notice("Could not fetch item info from Eagle");
+        new import_obsidian6.Notice("Could not fetch item info from Eagle");
         return;
       }
       const filePath = await this.api.getOriginalFilePath(item);
       if (!filePath) {
-        new import_obsidian5.Notice("Could not get file path from Eagle");
+        new import_obsidian6.Notice("Could not get file path from Eagle");
         return;
       }
-      new import_obsidian5.Notice(`Uploading ${item.name} to ${providerName}...`);
+      new import_obsidian6.Notice(`Uploading ${item.name} to ${providerName}...`);
       const filename = `${item.name}.${item.ext}`;
       const mimeType = getMimeType2(item.ext);
       const result = await provider.upload(filePath, filename, mimeType);
       if (result.success && result.publicUrl) {
         const markdown = `![${filename}](${result.publicUrl})`;
         editor.replaceSelection(markdown);
-        new import_obsidian5.Notice(`Embedded and uploaded to ${providerName}!`);
+        new import_obsidian6.Notice(`Embedded and uploaded to ${providerName}!`);
         if (result.key) {
           const cloudTag = `cloud:${result.key}`;
           const newTags = [...item.tags];
@@ -4031,20 +4297,20 @@ ${item.annotation ? `> | **Annotation** | ${item.annotation} |
           await this.api.updateItem(item.id, { tags: newTags });
         }
       } else {
-        new import_obsidian5.Notice(`Upload failed: ${result.error}`);
+        new import_obsidian6.Notice(`Upload failed: ${result.error}`);
       }
     } else if (directFilePath) {
       const filename = directFilePath.split("/").pop() || "image";
       const ext = getExtFromFilename(filename);
       const mimeType = getMimeType2(ext);
-      new import_obsidian5.Notice(`Uploading ${filename} to ${providerName}...`);
+      new import_obsidian6.Notice(`Uploading ${filename} to ${providerName}...`);
       const result = await provider.upload(directFilePath, filename, mimeType);
       if (result.success && result.publicUrl) {
         const markdown = `![${filename}](${result.publicUrl})`;
         editor.replaceSelection(markdown);
-        new import_obsidian5.Notice(`Embedded and uploaded to ${providerName}!`);
+        new import_obsidian6.Notice(`Embedded and uploaded to ${providerName}!`);
       } else {
-        new import_obsidian5.Notice(`Upload failed: ${result.error}`);
+        new import_obsidian6.Notice(`Upload failed: ${result.error}`);
       }
     }
   }
@@ -4053,7 +4319,7 @@ ${item.annotation ? `> | **Annotation** | ${item.annotation} |
       return;
     if (this.settings.crossPlatformConversionMode !== "render-only")
       return;
-    const view = this.app.workspace.getActiveViewOfType(import_obsidian5.MarkdownView);
+    const view = this.app.workspace.getActiveViewOfType(import_obsidian6.MarkdownView);
     if (view)
       this.convertRenderedImages(view);
   }
@@ -4096,7 +4362,50 @@ ${item.annotation ? `> | **Annotation** | ${item.annotation} |
     if (this.settings.enableCrossPlatform && this.settings.crossPlatformConversionMode === "render-only") {
       this.convertImageSrcForRendering(img);
     }
+    const src = img.getAttribute("src");
+    if (src == null ? void 0 : src.includes("/portable/")) {
+      const path = extractPathFromImageSrc(src);
+      const root = this.getAbsolutePath(this.settings.vaultThumbnailDir.replace(/^\/+|\/+$/g, ""));
+      const id = path && portableItemId(path, root);
+      if (id) {
+        if (this.portableSeen.get(img) !== src) {
+          this.portableSeen.set(img, src);
+          void this.displayPortableOriginal(img, src, id);
+        }
+        return;
+      }
+    }
     this.followEagleRename(img);
+  }
+  /** The saved URL is always the vault preview. Only the live DOM is upgraded. */
+  async displayPortableOriginal(img, fallback, id) {
+    if (!this.openRoot || Date.now() - this.openRoot.at > RENAME_LOOKUP_TTL_MS) {
+      this.openRoot = { at: Date.now(), result: this.api.getLibraryPath() };
+    }
+    const active = await this.openRoot.result;
+    const roots = new Set(this.settings.libraries.map((lib) => this.libraryKey(lib.path)));
+    if (active)
+      roots.add(this.libraryKey(active));
+    let original;
+    for (const root of roots) {
+      if (img.getAttribute("src") !== fallback)
+        return;
+      const dir = `${root}/images/${id}.info`;
+      const found = await this.currentEagleFile({ itemId: id, dir, fileName: "original" });
+      if (!found || !isBrowserRenderableImage(extensionOf2(found.fileName)))
+        continue;
+      if (original)
+        return;
+      original = `${dir}/${found.fileName}`;
+    }
+    if (!original || img.getAttribute("src") !== fallback)
+      return;
+    const src = pathToResourceUrl(original, import_obsidian6.Platform.resourcePathPrefix);
+    img.addEventListener("error", () => {
+      if (img.getAttribute("src") === src)
+        img.setAttribute("src", fallback);
+    }, { once: true });
+    img.setAttribute("src", src);
   }
   /**
    * Keeps an original-file embed rendering after the item is renamed in Eagle.
@@ -4124,7 +4433,7 @@ ${item.annotation ? `> | **Annotation** | ${item.annotation} |
       return;
     if (img.getAttribute("src") !== src)
       return;
-    const resolvedSrc = pathToResourceUrl(`${info.dir}/${current.fileName}`, import_obsidian5.Platform.resourcePathPrefix);
+    const resolvedSrc = pathToResourceUrl(`${info.dir}/${current.fileName}`, import_obsidian6.Platform.resourcePathPrefix);
     img.setAttribute(RENAME_CHECKED_ATTR, resolvedSrc);
     img.setAttribute("src", resolvedSrc);
     const alt = img.getAttribute("alt");
@@ -4180,7 +4489,7 @@ ${role}`;
     );
     if (!convertedPath)
       return false;
-    const convertedSrc = pathToResourceUrl(convertedPath, import_obsidian5.Platform.resourcePathPrefix);
+    const convertedSrc = pathToResourceUrl(convertedPath, import_obsidian6.Platform.resourcePathPrefix);
     img.setAttribute("data-xplatform-converted", "true");
     img.setAttribute("data-original-src", src);
     img.setAttribute("data-xplatform-rendered-src", convertedSrc);
@@ -4188,14 +4497,14 @@ ${role}`;
     return true;
   }
   normalizeTag(tag) {
-    let normalized = tag.replace(/\s+/g, "-");
+    let normalized2 = tag.replace(/\s+/g, "-");
     if (this.settings.tagNormalization === "lowercase") {
-      normalized = normalized.toLowerCase();
+      normalized2 = normalized2.toLowerCase();
     }
     if (this.settings.tagPrefix) {
-      normalized = `${this.settings.tagPrefix}/${normalized}`;
+      normalized2 = `${this.settings.tagPrefix}/${normalized2}`;
     }
-    return normalized;
+    return normalized2;
   }
   formatFileSize(bytes) {
     if (bytes < 1024)
@@ -4310,7 +4619,7 @@ ${role}`;
     var _a, _b;
     const activeFile = this.app.workspace.getActiveFile();
     if (!activeFile) {
-      new import_obsidian5.Notice("No active file");
+      new import_obsidian6.Notice("No active file");
       return;
     }
     try {
@@ -4334,10 +4643,10 @@ ${role}`;
       await this.app.vault.createBinary(targetPath, buffer);
       const markdownImage = `![${file.name}](${encodeURI(targetPath)})`;
       editor.replaceSelection(markdownImage);
-      new import_obsidian5.Notice(`Saved locally: ${file.name}`);
+      new import_obsidian6.Notice(`Saved locally: ${file.name}`);
     } catch (error) {
       console.error("Failed to save image locally:", error);
-      new import_obsidian5.Notice(`Failed to save: ${file.name}`);
+      new import_obsidian6.Notice(`Failed to save: ${file.name}`);
     }
   }
   async uploadFileWithProgress(file, editor) {
@@ -4349,19 +4658,19 @@ ${role}`;
       const notePath = (_b = (_a = this.app.workspace.getActiveFile()) == null ? void 0 : _a.path) != null ? _b : "";
       const markdown = await this.uploadImageToEagle(file, notePath);
       this.replaceTextInDocument(editor, placeholderText, markdown);
-      new import_obsidian5.Notice(`Uploaded to Eagle: ${file.name}`);
+      new import_obsidian6.Notice(`Uploaded to Eagle: ${file.name}`);
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : "Unknown error";
       const errorText = `<!-- Failed to upload ${file.name}: ${errorMessage} -->`;
       this.replaceTextInDocument(editor, placeholderText, errorText);
       console.error("Failed to upload image:", error);
-      new import_obsidian5.Notice(`Failed to upload: ${file.name}`);
+      new import_obsidian6.Notice(`Failed to upload: ${file.name}`);
     }
   }
   async uploadToCloudWithProgress(file, editor) {
     const provider = this.getActiveCloudProvider();
     if (!provider) {
-      new import_obsidian5.Notice("No cloud provider configured");
+      new import_obsidian6.Notice("No cloud provider configured");
       return;
     }
     const pasteId = this.generatePasteId();
@@ -4377,7 +4686,7 @@ ${role}`;
         const markdownImage = `![${file.name}](${result.publicUrl})`;
         this.replaceTextInDocument(editor, placeholderText, markdownImage);
         await this.removeTempFile(temp);
-        new import_obsidian5.Notice(`Uploaded to ${providerName}: ${file.name}`);
+        new import_obsidian6.Notice(`Uploaded to ${providerName}: ${file.name}`);
       } else {
         throw new Error(result.error || "Upload failed");
       }
@@ -4386,7 +4695,7 @@ ${role}`;
       const errorText = `<!-- Failed to upload ${file.name}: ${errorMessage} -->`;
       this.replaceTextInDocument(editor, placeholderText, errorText);
       console.error("Failed to upload to cloud:", error);
-      new import_obsidian5.Notice(`Failed to upload: ${file.name}`);
+      new import_obsidian6.Notice(`Failed to upload: ${file.name}`);
     }
   }
   getActiveCloudProvider() {
@@ -4445,7 +4754,7 @@ ${role}`;
       if (cursor.ch >= start && cursor.ch <= end) {
         const filename = match[1];
         const file = this.app.metadataCache.getFirstLinkpathDest(filename, "");
-        if (file instanceof import_obsidian5.TFile) {
+        if (file instanceof import_obsidian6.TFile) {
           return {
             file,
             startPos: { line: cursor.line, ch: start },
@@ -4463,7 +4772,7 @@ ${role}`;
         const filepath = match[2];
         if (!filepath.startsWith("http") && !filepath.startsWith("file://") && !filepath.startsWith("eagle://")) {
           const file = this.app.metadataCache.getFirstLinkpathDest(filepath, "");
-          if (file instanceof import_obsidian5.TFile) {
+          if (file instanceof import_obsidian6.TFile) {
             return {
               file,
               startPos: { line: cursor.line, ch: start },
@@ -4512,12 +4821,12 @@ ${role}`;
         throw new Error("Import cancelled");
       }
       this.replaceTextInDocument(editor, placeholderText, imported.markdown);
-      new import_obsidian5.Notice(`Uploaded to Eagle: ${file.name}`);
+      new import_obsidian6.Notice(`Uploaded to Eagle: ${file.name}`);
       await this.offerToReplaceOtherReferences(file, imported.item, { line: startPos.line, ch: startPos.ch });
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : "Unknown error";
       this.replaceTextInDocument(editor, placeholderText, originalText);
-      new import_obsidian5.Notice(`Failed to upload: ${errorMessage}`);
+      new import_obsidian6.Notice(`Failed to upload: ${errorMessage}`);
     }
   }
   // ── Vault backfill ──────────────────────────────────────────────────────
@@ -4526,14 +4835,14 @@ ${role}`;
   async migrateLocalImagesToEagle(scope) {
     var _a, _b;
     if (!await this.api.isConnected()) {
-      new import_obsidian5.Notice("Eagle is not running \u2014 start it and try again");
+      new import_obsidian6.Notice("Eagle is not running \u2014 start it and try again");
       return;
     }
     const targets = this.collectMigratableImages(scope);
     if (!targets)
       return;
     if (!targets.length) {
-      new import_obsidian5.Notice("No referenced local images found");
+      new import_obsidian6.Notice("No referenced local images found");
       return;
     }
     const selected = new Set(targets);
@@ -4552,7 +4861,7 @@ ${role}`;
       count += entries.length;
     }
     if (!count) {
-      new import_obsidian5.Notice("References changed. Try again after indexing finishes.");
+      new import_obsidian6.Notice("References changed. Try again after indexing finishes.");
       return;
     }
     const totalMB = (targets.reduce((sum, file) => sum + file.stat.size, 0) / (1024 * 1024)).toFixed(1);
@@ -4613,7 +4922,7 @@ ${role}`;
       return;
     if (failed.length)
       console.warn("[CMDS Eagle] Skipped images or notes:", failed);
-    new import_obsidian5.Notice(`Relinked ${replaced}/${count} embeds. Vault originals kept.` + (failed.length ? ` ${failed.length} file(s) need review. See console before retrying.` : ""), 1e4);
+    new import_obsidian6.Notice(`Relinked ${replaced}/${count} embeds. Vault originals kept.` + (failed.length ? ` ${failed.length} file(s) need review. See console before retrying.` : ""), 1e4);
   }
   collectMigratableImages(scope) {
     var _a;
@@ -4623,7 +4932,7 @@ ${role}`;
     } else {
       const activeFile = this.app.workspace.getActiveFile();
       if (!activeFile) {
-        new import_obsidian5.Notice("No active file");
+        new import_obsidian6.Notice("No active file");
         return null;
       }
       notes = [activeFile];
@@ -4651,6 +4960,31 @@ ${role}`;
     const extensions = SUPPORTED_IMAGE_EXTENSIONS;
     return extensions.includes(file.extension.toLowerCase());
   }
+  libraryKey(path) {
+    return normalizeLibraryPath(this.convertPathForCurrentPlatform(path)).replace(/\\/g, "/").normalize("NFC");
+  }
+  /** Only inspect a known library. Permission errors and offline mounts are not deletions. */
+  async inspectAsset(ref, known) {
+    if (!ref.filePath || !ref.libraryPath || !known.has(this.libraryKey(ref.libraryPath)))
+      return "unverified";
+    const path = this.convertPathForCurrentPlatform(ref.filePath);
+    const info = parseEagleInfoPath(path);
+    if (!info || info.itemId !== ref.id || info.fileName === ".." || info.fileName === ".")
+      return "unverified";
+    try {
+      if ((await fsp.stat(path)).isFile())
+        return "available";
+      return "unverified";
+    } catch (error) {
+      if (error.code !== "ENOENT")
+        return "unverified";
+    }
+    const root = this.convertPathForCurrentPlatform(ref.libraryPath);
+    const libraryOnline = await this.pathExists(`${root}/images`);
+    const current = libraryOnline ? await this.currentEagleFile(info) : null;
+    const replacement = !!current && current.fileName !== info.fileName && await this.pathExists(`${info.dir}/${current.fileName}`);
+    return classifyFile({ exists: false, libraryOnline, replacement });
+  }
   /** A missing mount, a failed API call and an explicitly deleted item are distinct. */
   async verifyEagleLinks() {
     var _a, _b;
@@ -4659,7 +4993,7 @@ ${role}`;
       return;
     const refs = parseEagleReferences(await this.app.vault.read(note));
     if (!refs.length) {
-      new import_obsidian5.Notice("No Eagle links in this note");
+      new import_obsidian6.Notice("No Eagle links in this note");
       return;
     }
     const missing = /* @__PURE__ */ new Set();
@@ -4718,11 +5052,11 @@ ${role}`;
       renamed.delete(id);
     }
     if (!missing.size && !unchecked.size && !renamed.size) {
-      new import_obsidian5.Notice(`All ${refs.length} Eagle reference(s) resolve`);
+      new import_obsidian6.Notice(`All ${refs.length} Eagle reference(s) resolve`);
       return;
     }
     console.warn("[CMDS Eagle] Verification", { missing, renamed, unchecked });
-    new import_obsidian5.Notice(`${refs.length} reference(s): ${missing.size} missing, ${renamed.size} renamed, ${unchecked.size} not fully verified. ` + (active ? "See console for IDs." : "Eagle is offline. Only files on disk were checked."), 1e4);
+    new import_obsidian6.Notice(`${refs.length} reference(s): ${missing.size} missing, ${renamed.size} renamed, ${unchecked.size} not fully verified. ` + (active ? "See console for IDs." : "Eagle is offline. Only files on disk were checked."), 1e4);
   }
   async offerToReplaceOtherReferences(originalFile, item, excludePosition) {
     const references = this.findAllReferencesToFile(originalFile);
@@ -4749,7 +5083,7 @@ ${role}`;
     let replaced = 0;
     for (const ref of filteredRefs) {
       const note = this.app.vault.getAbstractFileByPath(ref.notePath);
-      if (!(note instanceof import_obsidian5.TFile))
+      if (!(note instanceof import_obsidian6.TFile))
         continue;
       const after = await this.buildEmbedForItem(item, ref.notePath, { includeCard: false });
       try {
@@ -4765,7 +5099,7 @@ ${role}`;
         console.warn("[CMDS Eagle] Skipped note:", ref.notePath);
       }
     }
-    new import_obsidian5.Notice(`Replaced ${replaced}/${totalCount} references`);
+    new import_obsidian6.Notice(`Replaced ${replaced}/${totalCount} references`);
   }
   findAllReferencesToFile(targetFile) {
     const results = [];
@@ -4794,7 +5128,7 @@ ${role}`;
   }
   async confirmReplaceReferences(count, fileCount, filename) {
     return new Promise((resolve) => {
-      const notice = new import_obsidian5.Notice(
+      const notice = new import_obsidian6.Notice(
         `Found ${count} other references to "${filename}" in ${fileCount} files. Click to replace all with Eagle link.`,
         1e4
       );
@@ -4811,17 +5145,17 @@ ${role}`;
     var _a, _b;
     const itemId = parseEagleLocalhostUrl(url);
     if (!itemId) {
-      new import_obsidian5.Notice("Invalid Eagle URL");
+      new import_obsidian6.Notice("Invalid Eagle URL");
       return;
     }
     const item = await this.api.getItemInfo(itemId);
     if (!item) {
-      new import_obsidian5.Notice("Could not fetch item info from Eagle");
+      new import_obsidian6.Notice("Could not fetch item info from Eagle");
       return;
     }
     const notePath = (_b = (_a = this.app.workspace.getActiveFile()) == null ? void 0 : _a.path) != null ? _b : "";
     editor.replaceSelection(await this.buildEmbedForItem(item, notePath));
-    new import_obsidian5.Notice(`Embedded: ${item.name}`);
+    new import_obsidian6.Notice(`Embedded: ${item.name}`);
   }
   /**
    * Links an item from a path inside its Eagle library folder: the preview path
@@ -4832,7 +5166,7 @@ ${role}`;
   async handleEagleLibraryPathPaste(path, editor) {
     var _a, _b, _c, _d;
     let normalizedPath = (_a = fileUrlToPath(path)) != null ? _a : path.replace(/\\/g, "/");
-    if (import_obsidian5.Platform.isMacOS)
+    if (import_obsidian6.Platform.isMacOS)
       normalizedPath = normalizedPath.normalize("NFC");
     const info = parseEagleInfoPath(normalizedPath);
     const item = info ? await this.api.getItemInfo(info.itemId) : null;
@@ -4841,13 +5175,13 @@ ${role}`;
       const originalFilePath = pointsAtOriginal ? normalizedPath : `${info.dir}/${item.name}.${item.ext}`;
       const notePath = (_c = (_b = this.app.workspace.getActiveFile()) == null ? void 0 : _b.path) != null ? _c : "";
       editor.replaceSelection(await this.buildEmbedForItem(item, notePath, { originalFilePath }));
-      new import_obsidian5.Notice(`Embedded: ${item.name}`);
+      new import_obsidian6.Notice(`Embedded: ${item.name}`);
       return;
     }
     const fallbackPath = (_d = info && await this.drawableFileInItemFolder(info)) != null ? _d : normalizedPath;
     const filename = fallbackPath.split("/").pop() || "image";
     editor.replaceSelection(`![${filename}](${this.pathToFileUrl(fallbackPath)})`);
-    new import_obsidian5.Notice(`Embedded: ${filename}`);
+    new import_obsidian6.Notice(`Embedded: ${filename}`);
   }
   /** The original when an `<img>` can draw it, otherwise Eagle's preview. */
   async drawableFileInItemFolder(info) {
@@ -4971,7 +5305,7 @@ ${role}`;
       return existing;
     const provider = this.getActiveCloudProvider();
     if (!provider) {
-      new import_obsidian5.Notice("No cloud provider configured for Excalidraw embed");
+      new import_obsidian6.Notice("No cloud provider configured for Excalidraw embed");
       return null;
     }
     const originalPath = await this.api.getOriginalFilePath(item);
@@ -4984,25 +5318,25 @@ ${role}`;
     try {
       const item = await this.resolveEagleItemFromReference(text);
       if (!item) {
-        new import_obsidian5.Notice("Could not fetch item info from Eagle");
+        new import_obsidian6.Notice("Could not fetch item info from Eagle");
         return;
       }
       const url = await this.getEaglePublicUrl(item);
       if (!url) {
-        new import_obsidian5.Notice(`Could not get a cloud URL for ${item.name}`);
+        new import_obsidian6.Notice(`Could not get a cloud URL for ${item.name}`);
         return;
       }
       await view.addImageWithURL(url);
-      new import_obsidian5.Notice(`Added to canvas: ${item.name}.${item.ext}`);
+      new import_obsidian6.Notice(`Added to canvas: ${item.name}.${item.ext}`);
     } catch (error) {
       console.error("[CMDS Eagle] Excalidraw Eagle-ref embed failed:", error);
-      new import_obsidian5.Notice("Failed to add Eagle image to Excalidraw canvas");
+      new import_obsidian6.Notice("Failed to add Eagle image to Excalidraw canvas");
     }
   }
   async addImageFilesToCanvas(view, files) {
     const provider = this.getActiveCloudProvider();
     if (!provider) {
-      new import_obsidian5.Notice("No cloud provider configured for Excalidraw embed");
+      new import_obsidian6.Notice("No cloud provider configured for Excalidraw embed");
       return;
     }
     const providerName = this.getActiveCloudProviderName();
@@ -5031,7 +5365,7 @@ ${role}`;
               eagleNote = " + Eagle";
             } else {
               canRemoveTemp = false;
-              new import_obsidian5.Notice(`Eagle import is not complete; staged copy kept at ${temp.vaultPath}`);
+              new import_obsidian6.Notice(`Eagle import is not complete; staged copy kept at ${temp.vaultPath}`);
             }
           }
         }
@@ -5041,13 +5375,13 @@ ${role}`;
           if (canRemoveTemp) {
             await this.removeTempFile(temp);
           }
-          new import_obsidian5.Notice(`Uploaded to ${providerName}${eagleNote} & added to canvas: ${file.name}`);
+          new import_obsidian6.Notice(`Uploaded to ${providerName}${eagleNote} & added to canvas: ${file.name}`);
         } else {
-          new import_obsidian5.Notice(`Failed to upload ${file.name}`);
+          new import_obsidian6.Notice(`Failed to upload ${file.name}`);
         }
       } catch (error) {
         console.error("[CMDS Eagle] Excalidraw image upload failed:", error);
-        new import_obsidian5.Notice(`Failed to add image to Excalidraw canvas: ${file.name}`);
+        new import_obsidian6.Notice(`Failed to add image to Excalidraw canvas: ${file.name}`);
       }
     }
     return true;
@@ -5140,7 +5474,7 @@ ${role}`;
         throw new Error(`Eagle returned item ${result.itemId}, but its original file is not ready (staged copy kept at ${temp.vaultPath})`);
       }
       return this.buildEmbedForItem(item, notePath, { originalFilePath });
-    });
+    }, notePath);
     if (markdown === null) {
       throw new Error(`Import cancelled (staged copy kept at ${temp.vaultPath})`);
     }
@@ -5163,14 +5497,14 @@ ${role}`;
       const filePath = (_a = options == null ? void 0 : options.originalFilePath) != null ? _a : await this.api.getOriginalFilePath(item);
       fileUrl = filePath ? this.pathToFileUrl(filePath) : null;
       if (!fileUrl) {
-        new import_obsidian5.Notice(`Could not resolve the original file for "${item.name}" \u2014 inserted a deep link instead`);
+        new import_obsidian6.Notice(`Could not resolve the original file for "${item.name}" \u2014 inserted a deep link instead`);
       }
     } else if (modeUsesOriginalFile(mode)) {
       const previewPath = await this.eaglePreviewPath(item);
       fileUrl = previewPath ? this.pathToFileUrl(previewPath) : null;
       fileUrlIsPreview = fileUrl !== null;
       if (!fileUrl) {
-        new import_obsidian5.Notice(`Eagle has no preview image for "${item.name}" \u2014 inserted a deep link instead`);
+        new import_obsidian6.Notice(`Eagle has no preview image for "${item.name}" \u2014 inserted a deep link instead`);
       }
     }
     return buildCanonicalEmbed(
@@ -5217,24 +5551,24 @@ ${role}`;
       getThumbnailPath: (id) => this.api.getThumbnailPath(id)
     });
     if (!source) {
-      new import_obsidian5.Notice(`Eagle thumbnail not ready for "${item.name}" \u2014 inserted a deep link instead`);
+      new import_obsidian6.Notice(`Eagle thumbnail not ready for "${item.name}" \u2014 inserted a deep link instead`);
       return null;
     }
     if (!isBrowserRenderableImage(extensionOf2(source))) {
-      new import_obsidian5.Notice(`Eagle has no preview image for "${item.name}" \u2014 inserted a deep link instead`);
+      new import_obsidian6.Notice(`Eagle has no preview image for "${item.name}" \u2014 inserted a deep link instead`);
       return null;
     }
     const asset = await copyThumbnailToVault(this.app.vault, source, {
       itemId: item.id,
-      assetsDir: this.settings.vaultThumbnailDir,
+      assetsDir: this.settings.linkMode === "portable-original" ? `${this.settings.vaultThumbnailDir.replace(/\/+$/, "")}/portable` : this.settings.vaultThumbnailDir,
       maxKB: this.settings.thumbnailMaxKB
     });
     if (!asset) {
-      new import_obsidian5.Notice(`Could not read the thumbnail for "${item.name}" (library may not be available locally) \u2014 inserted a deep link instead`);
+      new import_obsidian6.Notice(`Could not read the thumbnail for "${item.name}" (library may not be available locally) \u2014 inserted a deep link instead`);
       return null;
     }
     if (asset.oversized) {
-      new import_obsidian5.Notice(`Thumbnail for "${item.name}" is ${asset.sizeKB} KB, above the ${this.settings.thumbnailMaxKB} KB limit`);
+      new import_obsidian6.Notice(`Thumbnail for "${item.name}" is ${asset.sizeKB} KB, above the ${this.settings.thumbnailMaxKB} KB limit`);
     }
     return toNoteRelativePath(notePath, asset.vaultPath);
   }
@@ -5261,7 +5595,7 @@ ${role}`;
       await this.app.vault.adapter.remove(temp.vaultPath);
     } catch (error) {
       console.error("[CMDS Eagle] Failed to remove staged copy:", temp.vaultPath, error);
-      new import_obsidian5.Notice(`Could not remove the staged copy at ${temp.vaultPath} \u2014 delete it manually`);
+      new import_obsidian6.Notice(`Could not remove the staged copy at ${temp.vaultPath} \u2014 delete it manually`);
     }
   }
   getVaultPath() {
@@ -5330,7 +5664,7 @@ ${role}`;
           return next;
         });
       } catch (e) {
-        new import_obsidian5.Notice("Could not safely update the note. Check it before retrying.");
+        new import_obsidian6.Notice("Could not safely update the note. Check it before retrying.");
         return { converted: 0, skipped: skipped + edits.length };
       }
     }
@@ -5338,27 +5672,27 @@ ${role}`;
   }
   async convertCrossPlatformPaths() {
     if (!this.settings.enableCrossPlatform) {
-      new import_obsidian5.Notice("Cross-platform sync is disabled in settings");
+      new import_obsidian6.Notice("Cross-platform sync is disabled in settings");
       return;
     }
     const activeFile = this.app.workspace.getActiveFile();
     if (!activeFile) {
-      new import_obsidian5.Notice("No active file");
+      new import_obsidian6.Notice("No active file");
       return;
     }
     const { converted, skipped } = await this.rewriteNoteFileUrls(activeFile);
     if (converted > 0) {
-      new import_obsidian5.Notice(`Converted ${converted} cross-platform image paths`);
+      new import_obsidian6.Notice(`Converted ${converted} cross-platform image paths`);
     } else if (skipped > 0) {
-      new import_obsidian5.Notice(`${skipped} path(s) point at a library that is not mounted \u2014 left unchanged`);
+      new import_obsidian6.Notice(`${skipped} path(s) point at a library that is not mounted \u2014 left unchanged`);
     } else {
-      new import_obsidian5.Notice("No cross-platform paths found to convert");
+      new import_obsidian6.Notice("No cross-platform paths found to convert");
     }
   }
   async autoConvertOnFileOpen(file) {
     const { converted, skipped } = await this.rewriteNoteFileUrls(file);
     if (converted > 0) {
-      new import_obsidian5.Notice(`Auto-converted ${converted} cross-platform paths`);
+      new import_obsidian6.Notice(`Auto-converted ${converted} cross-platform paths`);
     } else if (skipped > 0) {
       console.debug(`[CMDS Eagle] Left ${skipped} path(s) unchanged \u2014 library not mounted`);
     }
@@ -5385,23 +5719,23 @@ ${role}`;
   }
   convertCrossPlatformRenderOnly() {
     if (!this.settings.enableCrossPlatform) {
-      new import_obsidian5.Notice("Cross-platform sync is disabled in settings");
+      new import_obsidian6.Notice("Cross-platform sync is disabled in settings");
       return;
     }
-    const view = this.app.workspace.getActiveViewOfType(import_obsidian5.MarkdownView);
+    const view = this.app.workspace.getActiveViewOfType(import_obsidian6.MarkdownView);
     if (!view) {
-      new import_obsidian5.Notice("No active Markdown view");
+      new import_obsidian6.Notice("No active Markdown view");
       return;
     }
     const convertedCount = this.convertRenderedImages(view);
     if (convertedCount > 0) {
-      new import_obsidian5.Notice(`Render-only: converted ${convertedCount} image paths (source unchanged)`);
+      new import_obsidian6.Notice(`Render-only: converted ${convertedCount} image paths (source unchanged)`);
     } else {
-      new import_obsidian5.Notice("No cross-platform paths found to convert");
+      new import_obsidian6.Notice("No cross-platform paths found to convert");
     }
   }
   autoConvertRenderOnlyOnFileOpen() {
-    const view = this.app.workspace.getActiveViewOfType(import_obsidian5.MarkdownView);
+    const view = this.app.workspace.getActiveViewOfType(import_obsidian6.MarkdownView);
     if (!view)
       return;
     const convertedCount = this.convertRenderedImages(view);
@@ -5412,12 +5746,12 @@ ${role}`;
   async uploadAllImagesToCloud() {
     const provider = this.getActiveCloudProvider();
     if (!provider) {
-      new import_obsidian5.Notice("No cloud provider configured. Check settings.");
+      new import_obsidian6.Notice("No cloud provider configured. Check settings.");
       return;
     }
     const activeFile = this.app.workspace.getActiveFile();
     if (!activeFile) {
-      new import_obsidian5.Notice("No active file");
+      new import_obsidian6.Notice("No active file");
       return;
     }
     const content = await this.app.vault.read(activeFile);
@@ -5471,10 +5805,10 @@ ${role}`;
       });
     }
     if (imageMatches.length === 0) {
-      new import_obsidian5.Notice("No local images found in current note");
+      new import_obsidian6.Notice("No local images found in current note");
       return;
     }
-    new import_obsidian5.Notice(`Found ${imageMatches.length} images. Uploading to ${providerName}...`);
+    new import_obsidian6.Notice(`Found ${imageMatches.length} images. Uploading to ${providerName}...`);
     const edits = [];
     for (const img of imageMatches) {
       if (!img.filePath)
@@ -5508,6 +5842,6 @@ ${role}`;
         return;
       }
     }
-    new import_obsidian5.Notice(`Uploaded ${edits.length}/${imageMatches.length} images to ${providerName}`);
+    new import_obsidian6.Notice(`Uploaded ${edits.length}/${imageMatches.length} images to ${providerName}`);
   }
 };
