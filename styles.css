@@ -136,28 +136,6 @@
 	border-color: var(--interactive-accent);
 }
 
-.cmdspace-eagle-settings-filters {
-	margin: 12px 0;
-	padding: 12px;
-	background: var(--background-secondary);
-	border-radius: 8px;
-}
-
-.cmdspace-eagle-settings-filter-section {
-	margin-bottom: 12px;
-}
-
-.cmdspace-eagle-settings-filter-section:last-child {
-	margin-bottom: 0;
-}
-
-.cmdspace-eagle-settings-filter-title {
-	font-size: 13px;
-	font-weight: 500;
-	color: var(--text-normal);
-	margin-bottom: 8px;
-}
-
 .cmdspace-eagle-settings-filter-buttons {
 	display: flex;
 	gap: 6px;
@@ -207,12 +185,33 @@
 	padding-left: 20px;
 }
 
+.cmds-eagle-note .setting-item-control {
+	display: none;
+}
+
+.cmds-eagle-note .setting-item-info {
+	margin-inline-end: 0;
+}
+
+.cmds-eagle-note .cmds-eagle-info-block {
+	margin-bottom: 0;
+}
+
+.cmds-eagle-footer {
+	text-align: center;
+	color: var(--text-muted);
+	font-size: 12px;
+}
+
+.cmds-eagle-footer-version {
+	margin-bottom: 8px;
+}
+
 .cmds-eagle-muted {
 	color: var(--text-muted);
 }
 
 .cmdspace-eagle-computer-list {
-	margin-top: 12px;
 	padding: 12px;
 	background: var(--background-secondary);
 	border-radius: 8px;

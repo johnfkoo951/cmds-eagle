@@ -2566,8 +2566,7 @@ ${item.annotation ? `> | **Annotation** | ${item.annotation} |\n` : ''}${linkSec
 		const tempFilePath = `${tempDirPath}/${filename}`;
 
 		const buffer = await file.arrayBuffer();
-		const uint8Array = new Uint8Array(buffer);
-		await adapter.writeBinary(tempFilePath, uint8Array);
+		await adapter.writeBinary(tempFilePath, buffer);
 
 		return { absolutePath: this.getAbsolutePath(tempFilePath), vaultPath: tempFilePath };
 	}
