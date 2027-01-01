@@ -91,6 +91,10 @@ export class CMDSPACEEagleSettingTab extends PluginSettingTab {
 
 	/** Obsidian before 1.13. */
 	display(): void {
+		this.drawRows();
+	}
+
+	private drawRows(): void {
 		const { containerEl } = this;
 		containerEl.empty();
 		for (const { heading, rows } of this.sections()) {
@@ -106,7 +110,7 @@ export class CMDSPACEEagleSettingTab extends PluginSettingTab {
 	/** Draw again after a change that shows, hides or renames other rows. */
 	private redraw(): void {
 		if (requireApiVersion('1.13.0')) this.update();
-		else this.display();
+		else this.drawRows();
 	}
 
 	private sections(): SettingSection[] {

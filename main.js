@@ -2031,6 +2031,9 @@ var CMDSPACEEagleSettingTab = class extends import_obsidian3.PluginSettingTab {
   }
   /** Obsidian before 1.13. */
   display() {
+    this.drawRows();
+  }
+  drawRows() {
     const { containerEl } = this;
     containerEl.empty();
     for (const { heading, rows } of this.sections()) {
@@ -2049,7 +2052,7 @@ var CMDSPACEEagleSettingTab = class extends import_obsidian3.PluginSettingTab {
     if ((0, import_obsidian3.requireApiVersion)("1.13.0"))
       this.update();
     else
-      this.display();
+      this.drawRows();
   }
   sections() {
     const s = this.plugin.settings;
