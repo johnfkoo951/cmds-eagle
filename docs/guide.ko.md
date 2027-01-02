@@ -13,7 +13,7 @@
 1. Obsidian **설정 → 커뮤니티 플러그인 → 탐색**을 엽니다.
 2. **CMDS Eagle**을 검색해 권한 안내를 확인한 뒤 설치하고 활성화합니다.
 3. Eagle을 실행한 상태에서 **설정 → CMDS Eagle → Connection → Test connection**으로 연결을 확인합니다.
-수동 설치는 [1.9.0 릴리스](https://github.com/johnfkoo951/cmds-eagle/releases/tag/1.9.0)의 `main.js`, `manifest.json`, `styles.css`를 `<vault>/.obsidian/plugins/cmds-eagle/`에 함께 넣고 Obsidian을 다시 로드한 뒤 활성화합니다. 다른 컴퓨터의 `data.json`으로 기존 설정을 덮어쓰지 않습니다.
+수동 설치는 [1.9.1 릴리스](https://github.com/johnfkoo951/cmds-eagle/releases/tag/1.9.1)의 `main.js`, `manifest.json`, `styles.css`를 `<vault>/.obsidian/plugins/cmds-eagle/`에 함께 넣고 Obsidian을 다시 로드한 뒤 활성화합니다. 다른 컴퓨터의 `data.json`으로 기존 설정을 덮어쓰지 않습니다.
 
 ## 첫 성공: 노트 하나에 이미지 하나
 1. Eagle에서 테스트 이미지가 있는 라이브러리를 엽니다.

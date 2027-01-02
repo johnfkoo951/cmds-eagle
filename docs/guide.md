@@ -13,7 +13,7 @@ This guide covers **1.9.1**. Community listing does not imply manual review by O
 1. Open Obsidian **Settings → Community plugins → Browse**.
 2. Search **CMDS Eagle**, install, and enable it. Review the community-plugin permissions notice first.
 3. Open **Settings → CMDS Eagle → Connection → Test connection** with Eagle running.
-For manual installation, download `main.js`, `manifest.json`, and `styles.css` from [release 1.9.0](https://github.com/johnfkoo951/cmds-eagle/releases/tag/1.9.0). Put all three in `<vault>/.obsidian/plugins/cmds-eagle/`, reload Obsidian, and enable the plugin. Do not replace an existing `data.json` with somebody else's configuration.
+For manual installation, download `main.js`, `manifest.json`, and `styles.css` from [release 1.9.1](https://github.com/johnfkoo951/cmds-eagle/releases/tag/1.9.1). Put all three in `<vault>/.obsidian/plugins/cmds-eagle/`, reload Obsidian, and enable the plugin. Do not replace an existing `data.json` with somebody else's configuration.
 
 ## First success: one image in one note
 1. In Eagle, open a library containing a harmless sample image.
