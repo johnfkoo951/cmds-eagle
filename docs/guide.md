@@ -2,7 +2,7 @@
 Connect a visual asset library to your notes without confusing the original, the preview, and the published copy.
 
 ## Status and prerequisites
-This guide covers **1.9.0**. Community listing does not imply manual review by Obsidian staff.
+This guide covers **1.9.1**. Community listing does not imply manual review by Obsidian staff.
 - Obsidian **desktop 1.6.6+** on a machine that can run Eagle; no mobile plugin support.
 - [Eagle](https://eagle.cool) installed, licensed according to Eagle's own terms, running with a library open. The plugin is MIT-licensed; Eagle is separate software.
 - Local API normally at `http://localhost:41595`. No cloud account is needed for local search/import.
@@ -13,7 +13,7 @@ This guide covers **1.9.0**. Community listing does not imply manual review by O
 1. Open Obsidian **Settings → Community plugins → Browse**.
 2. Search **CMDS Eagle**, install, and enable it. Review the community-plugin permissions notice first.
 3. Open **Settings → CMDS Eagle → Connection → Test connection** with Eagle running.
-For manual installation, download `main.js`, `manifest.json`, and `styles.css` from [release 1.9.0](https://github.com/johnfkoo951/cmds-eagle/releases/tag/1.9.0). Put all three in `<vault>/.obsidian/plugins/cmds-eagle/`, reload Obsidian, and enable the plugin. Do not replace an existing `data.json` with somebody else's configuration.
+For manual installation, download `main.js`, `manifest.json`, and `styles.css` from [release 1.9.1](https://github.com/johnfkoo951/cmds-eagle/releases/tag/1.9.1). Put all three in `<vault>/.obsidian/plugins/cmds-eagle/`, reload Obsidian, and enable the plugin. Do not replace an existing `data.json` with somebody else's configuration.
 
 ## First success: one image in one note
 1. In Eagle, open a library containing a harmless sample image.

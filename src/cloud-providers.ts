@@ -211,14 +211,14 @@ export class S3Provider implements CloudProvider {
 		return `${this.config.endpoint}/${this.config.bucket}/${key}`;
 	}
 
-	private async sha256(data: ArrayBuffer | Uint8Array): Promise<string> {
+	private async sha256(data: BufferSource): Promise<string> {
 		const hashBuffer = await crypto.subtle.digest('SHA-256', data);
 		return Array.from(new Uint8Array(hashBuffer))
 			.map(b => b.toString(16).padStart(2, '0'))
 			.join('');
 	}
 
-	private async hmac(key: ArrayBuffer, data: string): Promise<ArrayBuffer> {
+	private async hmac(key: BufferSource, data: string): Promise<ArrayBuffer> {
 		const cryptoKey = await crypto.subtle.importKey(
 			'raw',
 			key,

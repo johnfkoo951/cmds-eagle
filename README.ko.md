@@ -3,7 +3,7 @@
 # CMDS Eagle
 Eagle 자료를 노트로 가져오고 로컬 원본, 휴대 가능한 미리보기, 클라우드 URL 중 필요한 형태를 선택합니다.
 
-**버전 1.9.0 | 커뮤니티 플러그인에서 설치할 수 있습니다.**
+**버전 1.9.1 | 커뮤니티 플러그인에서 설치할 수 있습니다.**
 
 Obsidian 1.6.6 이상 | 데스크톱 전용.
 
@@ -21,7 +21,7 @@ Obsidian 1.6.6 이상 | 데스크톱 전용.
 ## 설치와 첫 사용
 **커뮤니티 설치:** 설정 → 커뮤니티 플러그인 → 탐색 → **CMDS Eagle** → 설치 → 활성화.
 
-**수동 설치:** [1.9.0 릴리스](https://github.com/johnfkoo951/cmds-eagle/releases/tag/1.9.0)의 `main.js`, `manifest.json`, `styles.css`를 `<vault>/.obsidian/plugins/cmds-eagle/`에 넣고 다시 로드한 뒤 활성화합니다. 기존 설정을 백업하고 다른 사용자의 `data.json`을 복사하지 않습니다.
+**수동 설치:** [1.9.1 릴리스](https://github.com/johnfkoo951/cmds-eagle/releases/tag/1.9.1)의 `main.js`, `manifest.json`, `styles.css`를 `<vault>/.obsidian/plugins/cmds-eagle/`에 넣고 다시 로드한 뒤 활성화합니다. 기존 설정을 백업하고 다른 사용자의 `data.json`을 복사하지 않습니다.
 
 Eagle을 열어 설정에서 연결을 시험하고, 휴대 가능한 미리보기에는 `photo-info`를 선택한 뒤 예제 노트에서 **Search Eagle library and embed**를 실행합니다.
 

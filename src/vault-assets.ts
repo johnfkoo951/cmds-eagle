@@ -141,7 +141,7 @@ export async function copyThumbnailToVault(
 
 	await ensureVaultDir(vault, vaultPath);
 
-	let bytes: Buffer;
+	let bytes: Uint8Array<ArrayBuffer>;
 	try {
 		bytes = await fsp.readFile(sourceAbsolutePath);
 	} catch (error) {
@@ -164,7 +164,7 @@ async function ensureVaultDir(vault: Vault, vaultFilePath: string): Promise<void
 	}
 }
 
-function toArrayBuffer(buffer: Buffer): ArrayBuffer {
+function toArrayBuffer(buffer: Uint8Array): ArrayBuffer {
 	const copy = new Uint8Array(buffer.length);
 	copy.set(buffer);
 	return copy.buffer;

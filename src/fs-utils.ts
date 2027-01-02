@@ -11,11 +11,12 @@ export interface FsStatsLike {
 }
 
 export interface FsPromisesLike {
-	readFile(path: string): Promise<Buffer>;
+	readFile(path: string): Promise<Uint8Array<ArrayBuffer>>;
 	readFile(path: string, encoding: 'utf8'): Promise<string>;
 	readdir(path: string): Promise<string[]>;
 	stat(path: string): Promise<FsStatsLike>;
 	unlink(path: string): Promise<void>;
 }
 
-export const fsp: FsPromisesLike = promises;
+// Node's own type allows for shared memory, which a file read never returns.
+export const fsp = promises as unknown as FsPromisesLike;
