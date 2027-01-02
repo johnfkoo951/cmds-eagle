@@ -2,7 +2,7 @@
 Connect a visual asset library to your notes without confusing the original, the preview, and the published copy.
 
 ## Status and prerequisites
-This guide covers **1.9.0**. Community listing does not imply manual review by Obsidian staff.
+This guide covers **1.9.1**. Community listing does not imply manual review by Obsidian staff.
 - Obsidian **desktop 1.6.6+** on a machine that can run Eagle; no mobile plugin support.
 - [Eagle](https://eagle.cool) installed, licensed according to Eagle's own terms, running with a library open. The plugin is MIT-licensed; Eagle is separate software.
 - Local API normally at `http://localhost:41595`. No cloud account is needed for local search/import.

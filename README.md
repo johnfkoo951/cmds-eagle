@@ -3,7 +3,7 @@
 # CMDS Eagle
 Bring Eagle assets into your notes, with an explicit choice between local originals, portable previews, and cloud URLs.
 
-**Version 1.9.0 | Available in Community Plugins.**
+**Version 1.9.1 | Available in Community Plugins.**
 
 Obsidian 1.6.6+ | Desktop only.
 
@@ -21,7 +21,7 @@ Choose where an image is stored. Earlier UI shown; current labels may differ.
 ## Install and first use
 **Community:** Settings → Community plugins → Browse → **CMDS Eagle** → Install → Enable.
 
-**Manual:** Download `main.js`, `manifest.json`, and `styles.css` from [release 1.9.0](https://github.com/johnfkoo951/cmds-eagle/releases/tag/1.9.0), place them in `<vault>/.obsidian/plugins/cmds-eagle/`, reload Obsidian, and enable. Back up existing settings; do not copy another user’s `data.json`.
+**Manual:** Download `main.js`, `manifest.json`, and `styles.css` from [release 1.9.1](https://github.com/johnfkoo951/cmds-eagle/releases/tag/1.9.1), place them in `<vault>/.obsidian/plugins/cmds-eagle/`, reload Obsidian, and enable. Back up existing settings; do not copy another user’s `data.json`.
 
 Open Eagle, test the connection in settings, choose `photo-info` for a portable preview, then run **Search Eagle library and embed** in a sample note.
 
